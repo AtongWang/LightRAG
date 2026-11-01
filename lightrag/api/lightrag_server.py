@@ -1201,7 +1201,7 @@ def create_app(args):
     )
     app.include_router(create_query_routes(rag, api_key, args.top_k))
     app.include_router(create_graph_routes(rag, api_key))
-    app.include_router(create_multimodal_routes(rag, api_key))
+    app.include_router(create_multimodal_routes(rag, api_key, input_dir=doc_manager.input_dir))
 
     # Add Ontology, Project, Enrichment, and Entity routes
     app.include_router(create_ontology_router(rag, api_key))

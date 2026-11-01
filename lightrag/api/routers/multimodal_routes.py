@@ -83,7 +83,7 @@ class QueryMultimodalResponse(BaseModel):
     total_results: int
 
 
-def create_multimodal_routes(rag, api_key: Optional[str] = None):
+def create_multimodal_routes(rag, api_key: Optional[str] = None, input_dir=None):
     """
     Create multimodal-related API routes
     
@@ -598,10 +598,31 @@ def create_multimodal_routes(rag, api_key: Optional[str] = None):
                 # Build metadata with project_id and original filename
                 metadata = {
                     "original_filename": file.filename,
+                    "file_size": len(content),
                 }
                 if project_id:
                     metadata["project_id"] = project_id
                     metadata["defer_graph"] = True
+
+                from hashlib import md5
+                from pathlib import Path
+
+                from lightrag.utils import compute_mdhash_id
+
+                from .document_routes import sanitize_filename
+
+                root = Path(input_dir) if input_dir is not None else Path(rag.working_dir) / 'uploads'
+                safe_name = sanitize_filename(file.filename, root)
+                doc_id = compute_mdhash_id(f"{md5(content).hexdigest()}:{project_id or ''}:{file.filename}", prefix='doc-')
+                relative = Path('__enqueued__') / (project_id or '__global__') / doc_id / safe_name
+                original = root / relative
+                original.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    with original.open('xb') as target:
+                        target.write(content)
+                except FileExistsError:
+                    pass
+                metadata['storage_file_path'] = str(relative)
                 
                 # Use the multimodal insert method
                 result_track_id = await rag.ainsert_multimodal(

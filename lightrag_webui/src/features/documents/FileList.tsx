@@ -16,7 +16,7 @@ interface DocumentFile {
   id: string
   filename: string
   file_type: string
-  file_size: number
+  file_size: number | null
   upload_time: string
   status: 'pending' | 'parsing' | 'ready' | 'building' | 'completed' | 'failed'
   entity_count?: number
@@ -93,7 +93,7 @@ export function FileList({ projectId, refreshTrigger }: FileListProps) {
           id: doc.id,
           filename: filename,
           file_type: getFileType(filename),
-          file_size: doc.content_length || 0,
+          file_size: doc.file_size ?? doc.metadata?.file_size ?? null,
           upload_time: doc.created_at,
           status: doc.metadata?.defer_graph && doc.status === 'preprocessed'
             ? doc.metadata.graph_status === 'building' ? 'building' : doc.metadata.graph_status === 'failed' ? 'failed' : 'ready'
@@ -224,7 +224,8 @@ export function FileList({ projectId, refreshTrigger }: FileListProps) {
     setSelectedFiles(newSelected)
   }
 
-  const formatFileSize = (bytes: number) => {
+  const formatFileSize = (bytes: number | null) => {
+    if (bytes === null) return '未知'
     if (bytes === 0) return '0 B'
     const k = 1024
     const sizes = ['B', 'KB', 'MB', 'GB']

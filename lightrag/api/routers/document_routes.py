@@ -433,6 +433,7 @@ class DeleteRelationRequest(BaseModel):
 
 
 class DocStatusResponse(BaseModel):
+    file_size: int | None = Field(default=None, description="Original file size in bytes, when available")
     id: str = Field(description="Document identifier")
     content_summary: str = Field(description="Summary of document content")
     content_length: int = Field(description="Length of document content in characters")
@@ -1890,7 +1891,8 @@ async def background_delete_documents(
             file_path = "#"
             try:
                 document = await rag.doc_status.get_by_id(doc_id)
-                stored_file_path = ((document or {}).get("metadata") or {}).get("storage_file_path")
+                from .document_files import document_storage_path
+                stored_file_path = document_storage_path(doc_manager.input_dir, doc_id, document) if document else None
                 result = await rag.adelete_by_doc_id(
                     doc_id, delete_llm_cache=delete_llm_cache
                 )
@@ -1961,13 +1963,11 @@ async def background_delete_documents(
                                 if enqueued_dir.exists():
                                     # SECURITY FIX: Validate that the file path is safe before processing
                                     # Only proceed if the original path validation passed
-                                    base_name = Path(result.file_path).stem
-                                    extension = Path(result.file_path).suffix
 
                                     # Search for exact match and files with numeric suffixes
-                                    for enqueued_file in enqueued_dir.glob(
-                                        f"{base_name}*{extension}"
-                                    ):
+                                    exact = enqueued_dir / Path(result.file_path).name
+                                    matches = ([exact] if exact.is_file() else []) + find_enqueued_copies(exact)
+                                    for enqueued_file in matches:
                                         # Additional security check: ensure enqueued file is within enqueued directory
                                         safe_enqueued_path = (
                                             validate_file_path_security(
@@ -2189,6 +2189,8 @@ def create_document_routes(
                 return InsertResponse(status="duplicated", message="File is already being uploaded", track_id="")
 
             track_id = generate_track_id("upload")
+
+            metadata = {**(metadata or {}), "file_size": file_path.stat().st_size}
 
             # Build metadata with project_id if provided
             logger.info(f"Uploading file '{safe_filename}' with project_id={project_id}, metadata={metadata}")
@@ -3146,9 +3148,11 @@ def create_document_routes(
             # Convert documents to response format
             doc_responses = []
             for doc_id, doc in documents_with_ids:
+                from .document_files import document_file_size
                 doc_responses.append(
                     DocStatusResponse(
                         id=doc_id,
+                        file_size=document_file_size(doc_manager.input_dir, doc_id, vars(doc)),
                         content_summary=doc.content_summary,
                         content_length=doc.content_length,
                         status=doc.status,
@@ -3357,7 +3361,8 @@ def create_document_routes(
                 )
 
             # Get file path from document data
-            file_path = (doc_data.get("metadata") or {}).get("storage_file_path") or doc_data.get("file_path", "")
+            from .document_files import document_storage_path
+            file_path = document_storage_path(doc_manager.input_dir, doc_id, doc_data)
             if not file_path:
                 raise HTTPException(
                     status_code=404,
@@ -3473,7 +3478,8 @@ def create_document_routes(
                 )
 
             # Get file path from document data
-            file_path = (doc_data.get("metadata") or {}).get("storage_file_path") or doc_data.get("file_path", "")
+            from .document_files import document_storage_path
+            file_path = document_storage_path(doc_manager.input_dir, doc_id, doc_data)
             if not file_path:
                 raise HTTPException(
                     status_code=404,
@@ -3723,7 +3729,8 @@ def create_document_routes(
                 )
 
             # Get file path from document data
-            file_path = (doc_data.get("metadata") or {}).get("storage_file_path") or doc_data.get("file_path", "")
+            from .document_files import document_storage_path
+            file_path = document_storage_path(doc_manager.input_dir, doc_id, doc_data)
             if not file_path:
                 raise HTTPException(
                     status_code=404,

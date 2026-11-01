@@ -39,12 +39,16 @@ export default function DocumentViewer({ doc, previewUrl, onClose, onDownload }:
 
   // 加载PDF文件
   useEffect(() => {
+    const controller = new AbortController()
+    let objectUrl: string | null = null
+    setPdfDataUrl(null)
+    setError(null)
     if (doc.content_type === 'pdf') {
       setLoading(true)
       setError(null)
       
       // 使用 fetch 获取 PDF blob 然后创建 blob URL
-      fetch(previewUrl)
+      fetch(previewUrl, { signal: controller.signal })
         .then(response => {
           if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`)
@@ -52,20 +56,22 @@ export default function DocumentViewer({ doc, previewUrl, onClose, onDownload }:
           return response.blob()
         })
         .then(blob => {
+          if (controller.signal.aborted) return
           const url = URL.createObjectURL(blob)
+          objectUrl = url
           setPdfDataUrl(url)
           setLoading(false)
         })
         .catch(err => {
+          if (controller.signal.aborted) return
           console.error('Failed to load PDF:', err)
           setError('无法加载PDF文件')
           setLoading(false)
         })
       
       return () => {
-        if (pdfDataUrl) {
-          URL.revokeObjectURL(pdfDataUrl)
-        }
+        controller.abort()
+        if (objectUrl) URL.revokeObjectURL(objectUrl)
       }
     } else {
       setLoading(false)

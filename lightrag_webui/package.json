@@ -73,6 +73,7 @@
     "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
     "rehype-react": "^8.0.0",
+    "remark-cjk-friendly": "^2.3.3",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "seedrandom": "^3.0.5",

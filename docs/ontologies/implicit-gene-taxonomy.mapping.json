@@ -1,0 +1,200 @@
+{
+  "name": "隐性文化基因三簇九类分类映射",
+  "reference": "docs/ontologies/example.md",
+  "ontology_file": "mogao-gene-expression.implicit-genes-v2.json",
+  "purpose": "分类映射与未来节点初始化参考，不是本体导入文件；本次没有自动写入图谱。",
+  "nodes": [
+    {
+      "name": "隐性文化基因",
+      "entity_type": "文化基因分类",
+      "level": 0
+    },
+    {
+      "name": "语义象征特征簇",
+      "entity_type": "文化基因分类",
+      "level": 1
+    },
+    {
+      "name": "情感特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "功能特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "语义特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "审美特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "社会制度特征簇",
+      "entity_type": "文化基因分类",
+      "level": 1
+    },
+    {
+      "name": "师承制度特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "社会组织特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "权力结构特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "知识体系特征簇",
+      "entity_type": "文化基因分类",
+      "level": 1
+    },
+    {
+      "name": "知识原理特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    },
+    {
+      "name": "叙事母题特征",
+      "entity_type": "文化基因分类",
+      "level": 2
+    }
+  ],
+  "edges": [
+    {
+      "source": "语义象征特征簇",
+      "relation": "上位分类",
+      "target": "隐性文化基因"
+    },
+    {
+      "source": "情感特征",
+      "relation": "上位分类",
+      "target": "语义象征特征簇"
+    },
+    {
+      "source": "功能特征",
+      "relation": "上位分类",
+      "target": "语义象征特征簇"
+    },
+    {
+      "source": "语义特征",
+      "relation": "上位分类",
+      "target": "语义象征特征簇"
+    },
+    {
+      "source": "审美特征",
+      "relation": "上位分类",
+      "target": "语义象征特征簇"
+    },
+    {
+      "source": "社会制度特征簇",
+      "relation": "上位分类",
+      "target": "隐性文化基因"
+    },
+    {
+      "source": "师承制度特征",
+      "relation": "上位分类",
+      "target": "社会制度特征簇"
+    },
+    {
+      "source": "社会组织特征",
+      "relation": "上位分类",
+      "target": "社会制度特征簇"
+    },
+    {
+      "source": "权力结构特征",
+      "relation": "上位分类",
+      "target": "社会制度特征簇"
+    },
+    {
+      "source": "知识体系特征簇",
+      "relation": "上位分类",
+      "target": "隐性文化基因"
+    },
+    {
+      "source": "知识原理特征",
+      "relation": "上位分类",
+      "target": "知识体系特征簇"
+    },
+    {
+      "source": "叙事母题特征",
+      "relation": "上位分类",
+      "target": "知识体系特征簇"
+    }
+  ],
+  "dimension_mapping": [
+    {
+      "cluster": "语义象征特征簇",
+      "category": "情感特征",
+      "instance_entity_type": "情感表达",
+      "interpretation_relation": "解释情感表达",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "语义象征特征簇",
+      "category": "功能特征",
+      "instance_entity_type": "活动功能",
+      "interpretation_relation": "解释文化功能",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "语义象征特征簇",
+      "category": "语义特征",
+      "instance_entity_type": "语义象征",
+      "interpretation_relation": "解释语义指向",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "语义象征特征簇",
+      "category": "审美特征",
+      "instance_entity_type": "审美观念",
+      "interpretation_relation": "解释审美观念",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "社会制度特征簇",
+      "category": "师承制度特征",
+      "instance_entity_type": "师承制度",
+      "interpretation_relation": "解释师承制度",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "社会制度特征簇",
+      "category": "社会组织特征",
+      "instance_entity_type": "社会组织机制",
+      "interpretation_relation": "解释社会组织机制",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "社会制度特征簇",
+      "category": "权力结构特征",
+      "instance_entity_type": "权力结构",
+      "interpretation_relation": "解释权力结构",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "知识体系特征簇",
+      "category": "知识原理特征",
+      "instance_entity_type": "知识原理",
+      "interpretation_relation": "解释知识原理",
+      "classification_relation": "归属基因类别"
+    },
+    {
+      "cluster": "知识体系特征簇",
+      "category": "叙事母题特征",
+      "instance_entity_type": "叙事母题",
+      "interpretation_relation": "识别叙事母题",
+      "classification_relation": "归属基因类别"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 
 import asyncio
+import re
 import json
 import json_repair
 from typing import Any, AsyncIterator, overload, Literal
@@ -201,6 +202,16 @@ async def _handle_entity_relation_summary(
     Returns:
         Tuple of (final_summarized_description_string, llm_was_used_boolean)
     """
+    # Internal project scopes belong in storage keys, not generated prose.
+    entity_or_relation_name = re.sub(
+        r"project:[0-9a-f]{32}:", "", str(entity_or_relation_name)
+    )
+    description_list = list(
+        dict.fromkeys(
+            re.sub(r"project:[0-9a-f]{32}:", "", desc) for desc in description_list
+        )
+    )
+
     # Handle empty input
     if not description_list:
         return "", False
@@ -386,7 +397,7 @@ async def _summarize_descriptions(
                 f" for {description_type}: {description_name}"
             )
 
-    return summary
+    return re.sub(r"project:[0-9a-f]{32}:", "", summary)
 
 
 async def _handle_single_entity_extraction(

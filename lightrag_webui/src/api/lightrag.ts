@@ -251,6 +251,7 @@ export type DeleteDocResponse = {
 export type DocStatus = 'pending' | 'processing' | 'preprocessed' | 'processed' | 'failed'
 
 export type DocStatusResponse = {
+  file_size?: number | null
   id: string
   content_summary: string
   content_length: number
