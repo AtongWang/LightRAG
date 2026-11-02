@@ -289,7 +289,7 @@ export function DocumentUploader({ onUploadSuccess }: DocumentUploaderProps) {
             <li>• 单个文件大小不超过 50MB</li>
             <li>• 支持批量上传，系统会自动解析文档内容</li>
             <li>• 图片文件将自动进行OCR识别</li>
-            <li>• 上传后可在解析结果页面查看提取的实体和关系</li>
+            <li>• 音视频文件将自动进行转写</li>
           </ul>
         </div>
       </div>

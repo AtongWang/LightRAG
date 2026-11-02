@@ -471,9 +471,6 @@ export function OntologyEditor({ projectId }: OntologyEditorProps) {
           <Card>
             <CardHeader>
               <CardTitle>实体类型管理</CardTitle>
-              <CardDescription>
-                管理知识图谱中的实体类型
-              </CardDescription>
             </CardHeader>
             <CardContent>
               <EntityTypeList
@@ -490,9 +487,6 @@ export function OntologyEditor({ projectId }: OntologyEditorProps) {
           <Card>
             <CardHeader>
               <CardTitle>关系类型管理</CardTitle>
-              <CardDescription>
-                管理知识图谱中的关系类型
-              </CardDescription>
             </CardHeader>
             <CardContent>
               <RelationTypeList

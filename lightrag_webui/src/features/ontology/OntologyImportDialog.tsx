@@ -27,50 +27,58 @@ interface OntologyImportDialogProps {
 const DEMO_TEMPLATES = [
   {
     id: 'general',
-    name: '通用知识图谱',
-    description: '适用于多领域的通用本体',
+    name: '文化遗产基因表达通用语义模型',
+    description: '文化遗产基因表达本体（简化示例）',
+    entityCount: 65,
+    relationCount: 36,
     data: {
-      name: '通用知识图谱',
-      description: '适用于多领域的通用本体',
+      name: '文化遗产基因表达通用语义模型',
+      description: '文化遗产基因表达本体（简化示例）',
       language: 'zh',
-      entity_types: ['人物', '机构', '地点', '事件', '概念', '产品', '文献', '时间', '其他'],
-      relation_types: ['关联', '属于', '位于', '参与', '创建', '包含', '影响', '发生于', '其他']
+      entity_types: ['文化遗产', '文化基因', '表达载体', '传承人', '地点', '其他'],
+      relation_types: ['表达', '传承', '包含', '位于', '其他']
     }
   },
   {
     id: 'academic',
-    name: '学术论文',
-    description: '用于学术论文分析',
+    name: 'CIDOC CRM',
+    description: '文化遗产信息本体（简化示例）',
+    entityCount: 89,
+    relationCount: 151,
     data: {
-      name: '学术论文知识图谱',
-      description: '用于学术论文分析和引文网络构建',
+      name: 'CIDOC CRM',
+      description: '文化遗产信息本体（简化示例）',
       language: 'zh',
-      entity_types: ['作者', '论文', '机构', '会议', '期刊', '数据集', '方法', '任务', '其他'],
-      relation_types: ['撰写', '引用', '使用', '属于', '提出', '评测', '发表于', '合作', '其他']
+      entity_types: ['人物', '物件', '地点', '事件', '时间跨度', '其他'],
+      relation_types: ['参与', '位于', '发生于', '包含', '其他']
     }
   },
   {
     id: 'business',
-    name: '企业商业',
-    description: '用于企业关系分析',
+    name: '可移动文物通用语义模型',
+    description: '可移动文物本体（简化示例）',
+    entityCount: 129,
+    relationCount: 297,
     data: {
-      name: '企业商业知识图谱',
-      description: '用于企业关系分析、供应链和市场研究',
+      name: '可移动文物通用语义模型',
+      description: '可移动文物本体（简化示例）',
       language: 'zh',
-      entity_types: ['企业', '人物', '产品', '行业', '地点', '事件', '专利', '品牌', '其他'],
-      relation_types: ['投资', '收购', '合作', '竞争', '供应', '任职', '创立', '生产', '位于', '其他']
+      entity_types: ['可移动文物', '材质', '工艺', '年代', '收藏机构', '其他'],
+      relation_types: ['采用材质', '采用工艺', '制作于', '收藏于', '其他']
     }
   },
   {
     id: 'medical',
-    name: '医疗健康',
-    description: '用于医疗健康领域',
+    name: '不可移动文物通用语义模型',
+    description: '不可移动文物本体（简化示例）',
+    entityCount: 111,
+    relationCount: 89,
     data: {
-      name: '医疗健康知识图谱',
-      description: '用于医疗健康领域的知识抽取和分析',
+      name: '不可移动文物通用语义模型',
+      description: '不可移动文物本体（简化示例）',
       language: 'zh',
-      entity_types: ['疾病', '症状', '药物', '疗法', '医生', '医院', '身体部位', '医学检查', '其他'],
-      relation_types: ['治疗', '引起', '表现为', '检查', '禁忌', '适用于', '属于', '就职于', '其他']
+      entity_types: ['不可移动文物', '遗址', '建筑', '地点', '年代', '其他'],
+      relation_types: ['位于', '建造于', '包含', '保护', '其他']
     }
   }
 ]
@@ -183,13 +191,10 @@ export function OntologyImportDialog({
                   <div className="flex items-start justify-between">
                     <div>
                       <h4 className="font-semibold">{template.name}</h4>
-                      <p className="text-sm text-muted-foreground mt-1">
-                        {template.description}
-                      </p>
                       <div className="flex gap-2 mt-2 text-xs text-muted-foreground">
-                        <span>{template.data.entity_types.length} 实体类型</span>
+                        <span>{template.entityCount} 实体</span>
                         <span>•</span>
-                        <span>{template.data.relation_types.length} 关系类型</span>
+                        <span>{template.relationCount} 关系</span>
                       </div>
                     </div>
                   </div>

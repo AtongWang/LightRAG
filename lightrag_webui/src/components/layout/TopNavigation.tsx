@@ -62,9 +62,6 @@ export default function TopNavigation({
               <span className="text-lg font-bold tracking-wide bg-gradient-to-r from-[hsl(var(--vermillion))] to-[hsl(var(--vermillion-dark))] bg-clip-text text-transparent">
                 文化基因库
               </span>
-              <span className="text-[10px] text-muted-foreground tracking-widest">
-                CULTURAL GENOME
-              </span>
             </div>
           </Link>
           

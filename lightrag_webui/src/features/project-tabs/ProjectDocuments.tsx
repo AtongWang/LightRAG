@@ -29,9 +29,6 @@ export default function ProjectDocuments() {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-xl font-bold text-foreground">文档管理</h2>
-            <p className="text-sm text-muted-foreground mt-0.5">
-              先上传解析资料，再确认中文本体，最后手动构建图谱
-            </p>
           </div>
           <div className="flex gap-2">
             {currentProject && <ProjectGraphBuildDialog key={currentProject.project_id} projectId={currentProject.project_id}
