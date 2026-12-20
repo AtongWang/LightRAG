@@ -43,7 +43,7 @@ function NavigationTab({ value, currentTab, projectId, icon, label }: Navigation
         className={cn(
           'relative cursor-pointer px-4 py-2.5 flex items-center gap-2 rounded-lg transition-all font-medium',
           isActive 
-            ? 'bg-gradient-to-r from-[hsl(var(--vermillion))] to-[hsl(var(--vermillion-dark))] text-white shadow-md shadow-[hsl(var(--vermillion)/0.3)]' 
+            ? 'bg-gradient-to-r from-[hsl(var(--vermillion))] to-[hsl(var(--vermillion-dark))] text-white data-[state=active]:text-white shadow-md shadow-[hsl(var(--vermillion)/0.3)]'
             : 'text-muted-foreground hover:bg-[hsl(var(--vermillion)/0.1)] hover:text-[hsl(var(--vermillion))]'
         )}
       >
@@ -157,18 +157,18 @@ export default function ProjectLayout() {
 
       <div className="flex h-full w-full flex-col overflow-hidden relative">
         {/* 项目头部 */}
-      <ProjectHeader
+      {currentTab !== 'chat' && <ProjectHeader
         project={currentProject}
         coverImage={
           projects.find(p => p.project_id === currentProject.project_id)?.cover_image
           || (projects.find(p => p.project_id === currentProject.project_id) as Project & { coverImage?: string } | undefined)?.coverImage
         }
-      />
+      />}
 
       {/* 面包屑 + 标签页导航 */}
       <div className="border-b border-[hsl(var(--border))] bg-white/50 dark:bg-[hsl(var(--card)/0.5)] backdrop-blur-sm">
-        <div className="px-6 py-1.5 flex flex-wrap items-center gap-3">
-          <div className="flex items-center text-sm min-w-[220px]">
+        <div className={cn('py-1.5 flex items-center gap-3', currentTab === 'chat' ? 'px-3 sm:px-6' : 'px-6 flex-wrap')}>
+          <div className={cn('flex items-center text-sm min-w-[220px]', currentTab === 'chat' && 'max-lg:hidden')}>
             <Link to="/" className="flex items-center gap-1 text-muted-foreground hover:text-[hsl(var(--vermillion))] transition-colors">
               <Home className="w-3.5 h-3.5" />
               <span>主题库</span>
@@ -181,8 +181,8 @@ export default function ProjectLayout() {
             </span>
           </div>
 
-          <Tabs value={currentTab} className="flex-1 min-w-[280px]">
-            <TabsList className="h-auto bg-transparent p-0 gap-2 flex-wrap justify-end">
+          <Tabs value={currentTab} className={cn('flex-1', currentTab === 'chat' ? 'min-w-0 overflow-x-auto' : 'min-w-[280px]')}>
+            <TabsList className={cn('h-auto bg-transparent p-0 gap-2', currentTab === 'chat' ? 'flex w-max min-w-full justify-center [&_a]:max-lg:flex-col [&_a]:max-lg:gap-1 [&_a]:max-lg:px-2 [&_a]:max-lg:text-xs' : 'flex-wrap justify-end')}>
               <NavigationTab 
                 value="documents" 
                 currentTab={currentTab} 

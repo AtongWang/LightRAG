@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from lightrag import LightRAG
 from lightrag.projects import ProjectManager
+from lightrag.projects.chat_history import ChatHistory
 from lightrag.api.utils_api import get_combined_auth_dependency
 from lightrag.utils import logger
 from lightrag.constants import GRAPH_FIELD_SEP
@@ -301,6 +302,7 @@ def create_project_router(rag: LightRAG, api_key: str) -> APIRouter:
 
             # 删除项目（同时会删除关联的本体）
             await project_manager.delete(project_id)
+            await asyncio.to_thread(ChatHistory(rag, project_id, "").delete_project)
 
             return {"message": f"Project '{project_id}' deleted successfully"}
 

@@ -3,33 +3,26 @@
  * 支持多模态输入（文本+图片）的智能问答界面
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react'
-import { Send, X, User, Bot, Settings2, ImageIcon } from 'lucide-react'
-import { useProjectStore, useSettingsStore } from '@/stores'
+import { useState, useRef, useEffect } from 'react'
+import { ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ImageIcon, Library, LoaderCircle, Search, SlidersHorizontal, Sparkles, Square, SquarePen, X } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/Popover'
+import { useAuthStore, useProjectStore, useSettingsStore } from '@/stores'
 import { cn } from '@/lib/utils'
-import { queryData, queryTextStream, Message as ApiMessage, QueryMode, QueryDataResponse } from '@/api/lightrag'
-import type { MultimodalQueryResult } from '@/types/multimodal'
+import { projectAgentStream, QueryMode, QueryDataResponse, deleteChatSession, importChatSession,
+  listChatSessions, readChatSession, renameChatSession, saveChatDraft } from '@/api/lightrag'
+import { readAgentStream, type Draft, type Source, type StoredTurn, type ChatSession } from './agentStream'
+import { Artwork } from './Artwork'
+import { SessionMenu } from './SessionMenu'
+import { restoreEvidence, type Evidence } from './evidenceCache'
 import { toast } from 'sonner'
 import Button from '@/components/ui/Button'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/Popover'
 import { ChatMarkdown } from './ChatMarkdown'
 import { splitReasoning } from '@/utils/reasoning'
 import { MultimodalImage, MultimodalTable, MultimodalEquation } from '@/components/multimodal'
 import 'katex/dist/katex.min.css'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { Badge } from '@/components/ui/Badge'
-import { Spinner } from '@/components/ui/Spinner'
-
-interface ReferenceItem {
-  reference_id: string
-  file_path: string
-  content?: string[]
-}
-
 /** 多模态内容引用 */
 interface MultimodalReference {
   type: 'image' | 'table' | 'equation' | 'audio' | 'video' | 'generic'
@@ -287,57 +280,199 @@ function parseInlineMultimodalBlocks(content: string): InlineBlock[] {
   return blocks
 }
 
+const modes = [
+  { value: 'agent', label: '智能助手', icon: Sparkles, description: '优先检索项目，也可使用通用知识' },
+  { value: 'ask', label: '只读问答', icon: BookOpen, description: '查阅项目资料并标注出处' },
+  { value: 'research', label: '深度研究', icon: Search, description: '多轮查找与对比证据' },
+  { value: 'image', label: '图片创作', icon: ImageIcon, description: '先拟定画面，再确认生成' }
+] as const
+const suggestions = [
+  { label: '梳理历史', question: '请梳理这个项目主题的历史沿革，按时间列出关键事件。', value: 'agent', icon: BookOpen },
+  { label: '对比资料', question: '请对比项目资料中的不同观点，列出异同与出处。', value: 'research', icon: Search },
+  { label: '设计图案', question: '请参考项目中的色彩和纹样，设计一幅丝绸图案。', value: 'image', icon: ImageIcon }
+] as const
+const retrievalNames = { mix: '图谱与文档', local: '实体', global: '关系', hybrid: '综合图谱', naive: '原文', bypass: '不检索' }
+const sourceLabel = { empty: '项目暂无资料', miss: '项目未命中', direct: '未检索项目', project: '已检索项目' }
+
 interface ChatMessage {
+  turnId?: string
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
   timestamp: Date
-  references?: ReferenceItem[]
+  step?: string
+  source?: Source
+  draft?: Draft
+  parent?: string
+  generated?: boolean
   multimodal?: MultimodalReference[]
-  retrievalData?: QueryDataResponse
-  retrievalLoading?: boolean
-  retrievalError?: string
-  isWelcome?: boolean
+  retrievalData?: Pick<QueryDataResponse, 'data'>
+  mode?: typeof modes[number]['value']
+}
+
+function evidenceFields(event: Evidence) {
+  return {
+    retrievalData: { data: event.data },
+    multimodal: event.media.map(item => ({
+      ...item, type: item.content_type, chunk_id: item.content_id, table_data: item.table_markdown
+    }))
+  }
+}
+
+function transcript(turns: StoredTurn[]): ChatMessage[] {
+  return turns.flatMap<ChatMessage>(turn => {
+    const timestamp = new Date(turn.timestamp)
+    return [
+      { id: turn.id + '-user', timestamp, role: 'user', content: turn.question },
+      {
+        id: turn.id, turnId: turn.id, timestamp,
+        role: turn.interrupted ? 'system' : 'assistant',
+        content: turn.interrupted ? [turn.text, '回答未完成'].filter(Boolean).join('\n\n') : turn.text ?? '',
+        source: turn.source, mode: turn.mode, draft: turn.draft, generated: turn.generated, parent: turn.parent,
+        ...turn.data ? evidenceFields({ data: turn.data, media: turn.media ?? [] }) : {}
+      }
+    ]
+  })
 }
 
 export function ChatInterface() {
   const { currentProject } = useProjectStore()
+  const username = useAuthStore(state => state.username)
+  if (!currentProject) return null
+  const storageKey = JSON.stringify(['project-agent', username, currentProject.project_id])
+  return <ProjectConversation key={storageKey} project={currentProject.project_id} name={currentProject.name} storageKey={storageKey} />
+}
+
+function ProjectConversation({ project, name, storageKey }: { project: string; name: string; storageKey: string }) {
   const { querySettings } = useSettingsStore()
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [inputText, setInputText] = useState('')
+  const { state } = useLocation()
+  const [inputText, setInputText] = useState<string>(state?.question ?? '')
+  const [menu, setMenu] = useState(false)
+  const { projects, currentProject, fetchProjects } = useProjectStore()
+  const count = currentProject?.stats?.document_count
+  const last = messages[messages.length - 1]
+  const empty = last?.source === 'empty' || (count === 0 && last?.source !== 'project')
+  const alternative = projects.find(p => p.project_id !== project && p.stats?.document_count)
+  const lastQuestion = messages.slice().reverse().find(m => m.role === 'user')?.content ?? ''
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const follow = useRef(true)
+  useEffect(() => { if (!projects.length) void fetchProjects() }, [projects.length, fetchProjects])
+  const [parent, setParent] = useState<string>()
   const [loading, setLoading] = useState(false)
-  const [queryMode, setQueryMode] = useState<QueryMode>('mix')
+  const [mode, setMode] = useState<'agent' | 'ask' | 'research' | 'image'>('agent')
+  const [retrieval, setRetrieval] = useState<QueryMode | ''>('')
   const [retrievalOpen, setRetrievalOpen] = useState<Record<string, boolean>>({})
   const messagesContainerRef = useRef<HTMLDivElement>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
-  const welcomeItems = [
-    '回答关于知识图谱的问题',
-    '查询实体和关系信息',
-    '分析文档内容',
-    '提供知识推理和建议'
-  ]
+  const selectedMode = modes.find(m => m.value === mode)!
+  const ModeIcon = selectedMode.icon
 
-  // 重置欢迎消息当项目改变
+  useEffect(() => () => abortControllerRef.current?.abort(), [])
+
+  const [sessions, setSessions] = useState<ChatSession[]>([])
+  const [active, setActive] = useState<string>()
+  const [restoring, setRestoring] = useState(true)
+  const [historyError, setHistoryError] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const activeKey = storageKey + ':active'
+
+  const showSession = (id: string | undefined, items: ChatMessage[]) => {
+    follow.current = true
+    setActive(id)
+    setMessages(items)
+    setRetrievalOpen({})
+    setParent(undefined)
+    try {
+      if (id) localStorage.setItem(activeKey, id)
+      else localStorage.removeItem(activeKey)
+    } catch { /* The server still keeps the transcript. */ }
+  }
+
   useEffect(() => {
-    setMessages([
-      {
-        id: 'welcome',
-        role: 'assistant',
-        content: `您好！我是${currentProject?.name || '知识库'}的智能助手。`,
-        isWelcome: true,
-        timestamp: new Date()
+    let cancelled = false
+    async function restore() {
+      setRestoring(true)
+      setHistoryError(false)
+      try {
+        let list = await listChatSessions(project)
+        if (cancelled) return
+        let preferred: string | null = null
+        let legacy: ChatMessage[] = []
+        try {
+          preferred = localStorage.getItem(activeKey)
+          legacy = JSON.parse(sessionStorage.getItem(storageKey) ?? '[]')
+        } catch { /* Browser storage may be disabled. */ }
+        if (legacy.length) {
+          try {
+            const replies = legacy.filter(m => m.role !== 'user')
+            const cached = await restoreEvidence(storageKey, replies.map(m => m.id))
+            const turns = legacy.flatMap((m, i) => {
+              if (m.role !== 'user' || legacy[i + 1]?.role === 'user' || !legacy[i + 1]) return []
+              const reply = legacy[i + 1]
+              return [{
+                timestamp: m.timestamp, question: m.content, mode: reply.mode ?? 'agent',
+                text: reply.content, parent: reply.parent, source: reply.source,
+                draft_id: reply.draft?.draft, edit: reply.draft, ...cached.get(reply.id)
+              }]
+            })
+            if (turns.length * 2 !== legacy.length) throw new Error('旧会话包含未配对的消息')
+            if (!cancelled) {
+              const imported = await importChatSession(project, turns)
+              if (cancelled) return
+              list = [imported, ...list.filter(s => s.id !== imported.id)]
+              preferred = imported.id
+              sessionStorage.removeItem(storageKey)
+            }
+          } catch {
+            if (!cancelled) toast.error('旧对话迁移失败，原记录已保留在此标签页')
+          }
+        }
+        const current = list.find(s => s.id === preferred) ?? list[0]
+        const items = current ? await readChatSession(project, current.id) : []
+        if (!cancelled) {
+          setSessions(list)
+          showSession(current?.id, transcript(items))
+        }
+      } catch {
+        if (!cancelled) setHistoryError(true)
+      } finally {
+        if (!cancelled) setRestoring(false)
       }
-    ])
-  }, [currentProject?.project_id])
+    }
+    void restore()
+    return () => { cancelled = true }
+  }, [project, storageKey, activeKey, retry])
+
+  const draftQueue = useRef(Promise.resolve())
+  const switchSession = async (id: string) => {
+    setRestoring(true)
+    try {
+      await draftQueue.current
+      const turns = await readChatSession(project, id)
+      showSession(id, transcript(turns))
+      setInputText('')
+    } catch { toast.error('对话加载失败，请重试') }
+    finally { setRestoring(false) }
+  }
+
+  const editDraft = (message: ChatMessage, fields: Partial<Draft>) => {
+    if (!message.draft || !message.turnId || !active) return
+    const draft = { ...message.draft, ...fields }
+    setMessages(prev => prev.map(m => m.id === message.id ? { ...m, draft } : m))
+    const turn = message.turnId
+    draftQueue.current = draftQueue.current.then(() => saveChatDraft(project, active, turn, draft))
+      .catch(() => { toast.error('草稿修改未保存，请重试') })
+  }
 
   useEffect(() => {
-    scrollToBottom()
+    if (follow.current) scrollToBottom()
   }, [messages])
 
   const scrollToBottom = () => {
     const container = messagesContainerRef.current
     if (!container) return
-    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
+    container.scrollTo({ top: container.scrollHeight, behavior: 'instant' })
   }
 
   // Check if content has inline multimodal blocks that can actually be rendered
@@ -413,162 +548,50 @@ export function ChatInterface() {
   }
 
   // 构建对话历史（排除系统消息和欢迎消息）
-  const buildConversationHistory = useCallback((): ApiMessage[] => {
-    return messages
-      .filter(msg => msg.role !== 'system' && msg.id !== 'welcome')
-      .map(msg => ({
-        role: msg.role as 'user' | 'assistant',
-        content: msg.role === 'assistant' ? splitReasoning(msg.content).answer : msg.content
-      }))
-  }, [messages])
-
   const handleSend = async () => {
-    if (!inputText.trim() || loading) return
-
-    const userMessage: ChatMessage = {
-      id: Date.now().toString(),
-      role: 'user',
-      content: inputText,
-      timestamp: new Date()
-    }
-
-    setMessages(prev => [...prev, userMessage])
-    const queryText = inputText
+    const query = inputText.trim()
+    if (!query || restoring || historyError || abortControllerRef.current) return
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    const id = Date.now() + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
+    const timestamp = new Date()
+    setMessages(prev => [...prev,
+      { id: id + '-user', role: 'user', content: query, timestamp },
+      { id, role: 'assistant', content: '', timestamp, parent, mode }
+    ])
     setInputText('')
+    setParent(undefined)
+    follow.current = true
     setLoading(true)
-
-    // 创建助手消息占位符
-    const assistantMessageId = (Date.now() + 1).toString()
-    const assistantMessage: ChatMessage = {
-      id: assistantMessageId,
-      role: 'assistant',
-      content: '',
-      timestamp: new Date(),
-      retrievalLoading: true
+    const update = (change: (m: ChatMessage) => Partial<ChatMessage>) => {
+      setMessages(prev => prev.map(m => m.id === id ? { ...m, ...change(m) } : m))
     }
-    setMessages(prev => [...prev, assistantMessage])
-    setRetrievalOpen(prev => ({ ...prev, [assistantMessageId]: true }))
-
-    // 创建 AbortController 用于取消请求
-    abortControllerRef.current = new AbortController()
-
     try {
-      const conversationHistory = buildConversationHistory()
-
-      const retrievalRequest = {
-        query: queryText,
-        mode: queryMode,
-        stream: false,
-        conversation_history: conversationHistory,
-        top_k: querySettings.top_k,
-        chunk_top_k: querySettings.chunk_top_k,
+      const history = messages.filter(m => m.role !== 'system')
+        .slice(-12).map(m => ({
+          role: m.role, content: (m.draft?.prompt ?? splitReasoning(m.content).answer).slice(-8000)
+        }))
+      const stream = await projectAgentStream(project, {
+        query, mode, history, session_id: active, parent, retrieval: retrieval || undefined,
+        top_k: querySettings.top_k, chunk_top_k: querySettings.chunk_top_k,
         max_total_tokens: querySettings.max_total_tokens,
-        enable_rerank: querySettings.enable_rerank,
-        project_id: currentProject?.project_id,
-      }
-
-      // Fire retrieval in parallel so users can see results panel while streaming continues.
-      queryData(retrievalRequest)
-        .then((data) => {
-          setMessages(prev =>
-            prev.map(msg =>
-              msg.id === assistantMessageId
-                ? { ...msg, retrievalData: data, retrievalLoading: false }
-                : msg
-            )
-          )
-        })
-        .catch((error) => {
-          const errorMsg = error instanceof Error ? error.message : '检索结果获取失败'
-          setMessages(prev =>
-            prev.map(msg =>
-              msg.id === assistantMessageId
-                ? { ...msg, retrievalError: errorMsg, retrievalLoading: false }
-                : msg
-            )
-          )
-        })
-      
-      await queryTextStream(
-        {
-          query: queryText,
-          mode: queryMode,
-          stream: true,
-          conversation_history: conversationHistory,
-          top_k: querySettings.top_k,
-          chunk_top_k: querySettings.chunk_top_k,
-          max_total_tokens: querySettings.max_total_tokens,
-          enable_rerank: querySettings.enable_rerank,
-          project_id: currentProject?.project_id,
-        },
-        (chunk: string) => {
-          // 流式更新助手消息
-          setMessages(prev => 
-            prev.map(msg => 
-              msg.id === assistantMessageId
-                ? { ...msg, content: msg.content + chunk }
-                : msg
-            )
-          )
-        },
-        (error: string) => {
-          console.error('Stream error:', error)
-          toast.error(`查询失败: ${error}`)
-          setMessages(prev =>
-            prev.map(msg =>
-              msg.id === assistantMessageId
-                ? { ...msg, content: msg.content || '抱歉，处理您的请求时发生错误。', role: 'system' as const }
-                : msg
-            )
-          )
-        },
-        (meta) => {
-          console.log('[ChatInterface] Received meta:', meta)
-          console.log('[ChatInterface] Multimodal results:', meta.multimodal_results)
-
-          const multimodal = Array.isArray(meta.multimodal_results)
-            ? meta.multimodal_results.map((item: MultimodalQueryResult) => ({
-                type: item.content_type,
-                chunk_id: item.content_id,
-                asset_id: item.asset_id,
-                asset_url: item.asset_url,
-                description: item.description,
-                source_file: item.source_file,
-                image_data: item.image_data,
-                table_data: item.table_markdown,
-                table_html: item.table_html,
-                equation_latex: item.equation_latex
-              }))
-            : undefined
-
-          console.log('[ChatInterface] Processed multimodal:', multimodal)
-
-          setMessages(prev =>
-            prev.map(msg =>
-              msg.id === assistantMessageId
-                ? {
-                    ...msg,
-                    references: meta.references ?? msg.references,
-                    multimodal: multimodal ?? msg.multimodal
-                  }
-                : msg
-            )
-          )
-        }
-      )
+        enable_rerank: querySettings.enable_rerank
+      }, controller.signal)
+      await readAgentStream(stream, event => {
+        if ('session' in event) {
+          setActive(event.session.id)
+          setSessions(prev => [event.session, ...prev.filter(s => s.id !== event.session.id)])
+          update(() => ({ turnId: event.turn_id }))
+          try { localStorage.setItem(activeKey, event.session.id) } catch { /* optional */ }
+        } else if ('text' in event) update(m => ({ content: m.content + event.text }))
+        else if ('step' in event) update(() => ({ step: event.step }))
+        else if ('source' in event) update(() => ({ source: event.source }))
+        else if ('draft' in event) update(() => ({ draft: event }))
+        else update(() => evidenceFields(event))
+      })
     } catch (error) {
-      console.error('Failed to send message:', error)
-      const errorMsg = error instanceof Error ? error.message : '未知错误'
-      toast.error(`发送失败: ${errorMsg}`)
-      
-      // 更新消息为错误状态
-      setMessages(prev =>
-        prev.map(msg =>
-          msg.id === assistantMessageId
-            ? { ...msg, content: `抱歉，发生了错误：${errorMsg}`, role: 'system' as const }
-            : msg
-        )
-      )
+      const reason = controller.signal.aborted ? '已停止' : error instanceof Error ? error.message : '任务失败'
+      update(m => ({ content: [m.content, reason].filter(Boolean).join('\n\n'), role: 'system' }))
     } finally {
       setLoading(false)
       abortControllerRef.current = null
@@ -576,88 +599,116 @@ export function ChatInterface() {
   }
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       handleSend()
     }
   }
 
   return (
-    <div className="flex flex-col h-full w-full bg-white dark:bg-[hsl(var(--card))]">
-      {/* 消息列表 - flex-1 确保可滚动，overflow-y-scroll 始终显示滚动条 */}
-      <div
-        ref={messagesContainerRef}
-        className="flex-1 overflow-y-scroll p-6 space-y-4"
-        style={{ scrollbarWidth: 'thin', scrollbarColor: 'hsl(var(--border)) transparent' }}
-      >
-        {messages.filter(msg => msg.content).map(message => (
-          <div
-            key={message.id}
-            className={cn(
-              "flex",
-              message.role === 'user' ? 'justify-end' : 'justify-start'
-            )}
-          >
-            <div className={cn(
-              "flex gap-3 min-w-0 max-w-[95%] md:max-w-[85%]",
-              message.role === 'user' && 'flex-row-reverse'
-            )}>
-              {/* 头像 */}
-              <div className={cn(
-                "flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center shadow-sm",
-                message.role === 'user'
-                  ? 'bg-gradient-to-br from-[hsl(var(--vermillion))] to-[hsl(var(--vermillion-dark))] text-white'
-                  : message.role === 'assistant'
-                  ? 'bg-gradient-to-br from-[hsl(var(--jade))] to-[hsl(var(--jade-dark))] text-white'
-                  : 'bg-gray-400 text-white'
+    <div className="flex min-h-0 w-full flex-1 flex-col bg-background font-['Microsoft_YaHei','PingFang_SC',sans-serif] text-foreground">
+      <header className="flex items-center justify-between gap-3 border-b bg-card px-4 py-2.5 sm:px-6">
+        <Popover>
+          <PopoverTrigger asChild>
+            <button disabled={loading} className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-muted" aria-label="切换问答项目">
+              <Library className="size-4 shrink-0 text-[hsl(var(--jade-dark))]" />
+              <span className="truncate font-medium">{name}</span>
+              {count != null && <span className="shrink-0 text-xs text-muted-foreground">{count} 份文档</span>}
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" avoidCollisions collisionPadding={10} className="max-h-80 w-72 overflow-y-auto rounded-xl p-2">
+            <p className="px-3 py-2 text-xs text-muted-foreground">切换项目，保留输入框内容</p>
+            {projects.map(p => <Link key={p.project_id} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-muted"
+              to={`/projects/${p.project_id}/chat`} state={{ question: inputText }}>
+              <span className="flex-1 truncate">{p.name}</span>
+              <span className="text-xs text-muted-foreground">{p.stats?.document_count ?? '—'} 份</span>
+              {p.project_id === project && <Check className="size-4 text-primary" />}
+            </Link>)}
+          </PopoverContent>
+        </Popover>
+        <div className="flex shrink-0 items-center gap-1">
+          <SessionMenu sessions={sessions} active={active} disabled={loading || restoring || historyError}
+            select={switchSession}
+            rename={async (id, title) => {
+              try {
+                await renameChatSession(project, id, title)
+                setSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s))
+              } catch { toast.error('重命名失败') }
+            }}
+            remove={async id => {
+              try {
+                await deleteChatSession(project, id)
+                setSessions(prev => prev.filter(s => s.id !== id))
+                if (active === id) { showSession(undefined, []); setInputText('') }
+              } catch { toast.error('删除失败') }
+            }} />
+          <Button variant="ghost" size="sm" disabled={loading || restoring || historyError || messages.length === 0}
+            onClick={() => { showSession(undefined, []); setInputText(''); inputRef.current?.focus() }}>
+            <SquarePen />新对话
+          </Button>
+        </div>
+      </header>
+      {historyError && <div role="alert" className="p-3 text-center text-sm text-destructive">
+        历史对话加载失败，请确认后端已更新并重启。
+        <button className="ml-2 underline" onClick={() => setRetry(n => n + 1)}>重新加载</button>
+      </div>}
+      {empty && retrieval !== 'bypass' && <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+        <span>本项目暂无可检索资料{mode === 'agent' || mode === 'image' ? '，将使用通用知识' : ''}</span>
+        {alternative && <Link className="inline-flex items-center gap-1 font-medium underline underline-offset-4"
+          state={{ question: inputText || lastQuestion }} to={`/projects/${alternative.project_id}/chat`}>
+          切换到{alternative.name}（{alternative.stats?.document_count} 份文档）<ArrowRight className="size-3" />
+        </Link>}
+        <Link className="underline underline-offset-4" to={`/projects/${project}/documents`}>添加资料</Link>
+      </div>}
+      <div ref={messagesContainerRef} className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6"
+        onScroll={e => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90 }}>
+        {restoring && <div role="status" className="p-6 text-center text-sm text-muted-foreground">正在恢复对话…</div>}
+        {!restoring && !historyError && messages.length === 0 && <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-8">
+          <div className="mb-4 rounded-2xl border border-primary/15 bg-primary/5 p-3 text-primary"><Sparkles className="size-6" /></div>
+          <h2 className="text-center font-serif text-2xl font-semibold tracking-wide">今天想探索什么？</h2>
+          <p className="mt-2 text-center text-sm text-muted-foreground">{empty ? '可以先聊聊创作灵感，也可以切换项目查看资料。' : '从项目里查找线索、对比资料，或把想法变成画面。'}</p>
+          <div className="mt-7 flex flex-wrap justify-center gap-2">
+            {suggestions.map(({ label, question, icon: Icon, value }) => <button key={label}
+              className="flex items-center gap-2 rounded-full border bg-card px-4 py-2.5 text-sm shadow-sm transition-colors hover:border-primary/40 hover:text-primary"
+              onClick={() => { setMode(value); setInputText(question.replace('这个项目主题', name)); inputRef.current?.focus() }}>
+              <Icon className="size-4 text-[hsl(var(--jade))]" />{label}
+            </button>)}
+          </div>
+        </div>}
+        <div className="mx-auto max-w-3xl space-y-7">
+        {messages.map((message, index) => (
+          <div key={message.id} className={cn('flex gap-3 first:pt-6 last:pb-5', message.role === 'user' && 'justify-end')}>
+            {message.role !== 'user' && <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--jade)/.12)] text-[hsl(var(--jade-dark))] dark:text-[hsl(var(--jade-light))]">
+              <Sparkles className="size-4" />
+            </div>}
+            <div className={cn('min-w-0', message.role === 'user' ? 'max-w-[85%]' : 'flex-1')}>
+              <div className={cn('min-w-0 break-words',
+                message.role === 'user' && 'rounded-2xl rounded-tr-md bg-primary/10 px-4 py-3',
+                message.role === 'system' && 'text-destructive'
               )}>
-                {message.role === 'user' ? (
-                  <User className="w-4 h-4" />
-                ) : message.role === 'assistant' ? (
-                  <Bot className="w-4 h-4" />
-                ) : (
-                  <X className="w-4 h-4" />
-                )}
-              </div>
-
-              {/* 消息内容 */}
-              <div className={cn(
-                "flex min-w-0 flex-col",
-                message.role === 'user' ? 'items-end' : 'items-start'
-              )}>
-                <div className={cn(
-                  "min-w-0 max-w-full rounded-2xl px-4 py-3 shadow-sm",
-                  message.role === 'user'
-                    ? 'bg-gradient-to-br from-[hsl(var(--vermillion))] to-[hsl(var(--vermillion-dark))] text-white rounded-tr-md'
-                    : message.role === 'assistant'
-                    ? 'bg-[hsl(var(--muted))] text-foreground rounded-tl-md border border-[hsl(var(--border))]'
-                    : 'bg-red-50 text-red-600 border border-red-200'
-                )}>
+                {message.role === 'assistant' && <div className="mb-2 flex min-h-7 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="text-sm font-medium text-foreground">项目助手</span>
+                  {loading && index === messages.length - 1 && !message.content && !message.draft
+                    ? <span role="status" className="inline-flex items-center gap-1.5"><LoaderCircle className="size-3.5 animate-spin" />{message.step || '正在连接'}</span>
+                    : message.source && <span>{message.source !== 'project' && (message.mode === 'agent' || message.mode === 'image') ? '通用知识 · ' : ''}{sourceLabel[message.source]}</span>}
+                </div>}
+                  {message.draft && !(loading && index === messages.length - 1) && <Artwork project={project} draft={message.draft}
+                    generated={message.generated}
+                    previous={message.parent ?? messages.slice(0, index).reverse().find(m => m.generated)?.draft?.draft}
+                    editing={!!message.parent}
+                    onChange={fields => editDraft(message, fields)}
+                    onComplete={prompt => setMessages(prev => prev.map(m => m.id === message.id && m.draft
+                      ? { ...m, draft: { ...m.draft, prompt }, generated: true } : m))}
+                    onEdit={() => { setMode('image'); setParent(message.draft?.draft); setInputText('基于所选作品修改：'); inputRef.current?.focus() }} />}
                   {message.content && (
-                    message.isWelcome ? (
-                      <div className="space-y-2 text-sm">
-                        <div className="font-medium text-foreground">{message.content}</div>
-                        <div className="text-muted-foreground">我可以帮您：</div>
-                        <ul className="space-y-1.5 text-muted-foreground">
-                          {welcomeItems.map(item => (
-                            <li key={item} className="flex items-start gap-2">
-                              <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[hsl(var(--vermillion))]" />
-                              <span className="leading-relaxed">{item}</span>
-                            </li>
-                          ))}
-                        </ul>
-                        <div className="pt-1 text-muted-foreground">请随时向我提问。</div>
-                      </div>
-                    ) : message.role === 'assistant' ? (
+                    message.role === 'assistant' ? (
                       (() => {
                         const reasoning = splitReasoning(message.content, loading && message.id === messages[messages.length - 1]?.id)
                         const inlineBlocks = parseInlineMultimodalBlocks(reasoning.answer)
                         return (
                           <div className="space-y-3">
-                            {(reasoning.thinking || reasoning.isThinking) && <details className="rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-muted-foreground">
-                              <summary className="cursor-pointer text-xs font-medium">{reasoning.isThinking ? '正在思考…' : '思考过程'}</summary>
-                              <div className="mt-2 max-h-80 overflow-y-auto"><ChatMarkdown>{reasoning.thinking}</ChatMarkdown></div>
-                            </details>}
+                            {reasoning.isThinking && <span className="text-sm text-muted-foreground">正在整理回答…</span>}
                             {inlineBlocks.map((block, blockIndex) => (
                               block.type === 'text' ? (
                                 <div
@@ -688,66 +739,31 @@ export function ChatInterface() {
                   )}
 
                   {/* 多模态内容展示 (fallback when inline blocks don't have renderable content) */}
-                  {!hasRenderableInlineMultimodal(message.content, message.multimodal) &&
+                  {!message.draft && !hasRenderableInlineMultimodal(message.content, message.multimodal) &&
                     message.multimodal &&
                     message.multimodal.length > 0 && (
-                      <div className="mt-3 pt-3 border-t border-[hsl(var(--border))]">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground mb-2">
-                          <ImageIcon className="w-3 h-3 text-[hsl(var(--jade))]" />
-                          <span>相关多模态内容：</span>
-                        </div>
-                        {renderMultimodalItems(message.multimodal, `${message.id}-fallback`)}
+                      <div className="mt-3">
+                        <details><summary className="cursor-pointer text-xs text-muted-foreground">
+                          <ImageIcon className="mr-1 inline size-3 text-[hsl(var(--jade))]" />
+                          <span>查看相关素材（{message.multimodal.length}）</span></summary>
+                        {renderMultimodalItems(message.multimodal, `${message.id}-fallback`)}</details>
                       </div>
                     )}
 
-                  {message.role === 'assistant' && (message.retrievalLoading || message.retrievalData || message.retrievalError) && (
-                    <div className="mt-3 pt-3 border-t border-[hsl(var(--border))]">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                          <Badge variant="outline" className="text-xs">检索结果</Badge>
-                          {message.retrievalData && (
-                            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                              <span>实体 {message.retrievalData.data.entities.length}</span>
-                              <span>关系 {message.retrievalData.data.relationships.length}</span>
-                              <span>片段 {message.retrievalData.data.chunks.length}</span>
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          className="text-xs text-muted-foreground hover:text-foreground"
-                          onClick={() =>
-                            setRetrievalOpen(prev => ({
-                              ...prev,
-                              [message.id]: !prev[message.id]
-                            }))
-                          }
-                        >
-                          {retrievalOpen[message.id] ? '收起' : '展开'}
-                        </button>
-                      </div>
-
+                  {message.role === 'assistant' && message.retrievalData && message.source !== 'miss' && (
+                    <div className="mt-3">
+                      <button type="button" aria-expanded={!!retrievalOpen[message.id]}
+                        className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground hover:border-primary/40"
+                        onClick={() => setRetrievalOpen(prev => ({ ...prev, [message.id]: !prev[message.id] }))}>
+                        <Library className="size-4 text-jade-dark" />
+                        <span>项目依据</span>
+                        <span>{message.retrievalData.data.entities.length} 实体 · {message.retrievalData.data.relationships.length} 关系 · {message.retrievalData.data.chunks.length} 片段</span>
+                        <ChevronDown className={cn('size-3.5', retrievalOpen[message.id] && 'rotate-180')} />
+                      </button>
                       {retrievalOpen[message.id] && (
                         <div className="mt-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3">
-                          {message.retrievalLoading && (
-                            <div
-                              className="flex items-center gap-2 text-xs text-muted-foreground"
-                              role="status"
-                              aria-label="正在获取检索结果"
-                            >
-                              <Spinner className="w-4 h-4" />
-                              <span>正在获取检索结果...</span>
-                            </div>
-                          )}
-
-                          {message.retrievalError && !message.retrievalLoading && (
-                            <div className="text-xs text-red-500">
-                              {message.retrievalError}
-                            </div>
-                          )}
-
-                          {message.retrievalData && !message.retrievalLoading && (
-                            <Tabs defaultValue="entities" className="w-full">
+                          {message.retrievalData && (
+                            <Tabs defaultValue={message.retrievalData.data.chunks.length ? 'chunks' : 'entities'} className="w-full">
                               <TabsList className="w-full justify-start bg-transparent p-0">
                                 <TabsTrigger value="entities" className="text-xs">
                                   实体
@@ -763,7 +779,7 @@ export function ChatInterface() {
                               <TabsContent value="entities" className="mt-3">
                                 <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
                                   {message.retrievalData.data.entities.map((item, index) => (
-                                    <div key={`ent-${index}`} className="rounded-lg border border-[hsl(var(--border))] bg-white/70 p-2">
+                                    <div key={`ent-${index}`} className="rounded-lg border border-[hsl(var(--border))] bg-card p-2">
                                       <div className="flex items-center gap-2">
                                         <span className="text-xs font-semibold text-foreground">{item.entity_name}</span>
                                         <Badge className="text-[10px]" variant="secondary">
@@ -788,7 +804,7 @@ export function ChatInterface() {
                               <TabsContent value="relations" className="mt-3">
                                 <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
                                   {message.retrievalData.data.relationships.map((item, index) => (
-                                    <div key={`rel-${index}`} className="rounded-lg border border-[hsl(var(--border))] bg-white/70 p-2">
+                                    <div key={`rel-${index}`} className="rounded-lg border border-[hsl(var(--border))] bg-card p-2">
                                       <div className="text-xs font-semibold text-foreground">
                                         {item.src_id} → {item.tgt_id}
                                       </div>
@@ -810,7 +826,7 @@ export function ChatInterface() {
                               <TabsContent value="chunks" className="mt-3">
                                 <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
                                   {message.retrievalData.data.chunks.map((item, index) => (
-                                    <div key={`chk-${index}`} className="rounded-lg border border-[hsl(var(--border))] bg-white/70 p-2">
+                                    <div key={`chk-${index}`} className="rounded-lg border border-[hsl(var(--border))] bg-card p-2">
                                       <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
                                         <span className="font-medium text-foreground">[{item.reference_id || '-'}]</span>
                                         {item.is_multimodal && (
@@ -843,257 +859,59 @@ export function ChatInterface() {
                     </div>
                   )}
 
-                </div>
-
-                {/* 时间戳 */}
-                <span className="text-xs text-muted-foreground mt-1.5 px-1">
-                  {message.timestamp.toLocaleTimeString('zh-CN', {
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  })}
-                </span>
+              </div>
+              <div className={cn('mt-1.5 text-[11px] text-muted-foreground', message.role === 'user' && 'text-right')}>
+                {message.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
               </div>
             </div>
           </div>
         ))}
-
-        {/* 加载指示器 - 只在等待响应且没有流式内容时显示 */}
-        {loading && messages.length > 0 && !messages[messages.length - 1].content && (
-          <div className="flex justify-start">
-            <div className="flex gap-3">
-              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[hsl(var(--jade))] to-[hsl(var(--jade-dark))] text-white flex items-center justify-center shadow-sm">
-                <Bot className="w-4 h-4" />
-              </div>
-              <div className="bg-[hsl(var(--muted))] rounded-2xl rounded-tl-md px-4 py-3 border border-[hsl(var(--border))]">
-                <div className="flex gap-1.5">
-                  <div className="w-2 h-2 bg-[hsl(var(--vermillion))] rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <div className="w-2 h-2 bg-[hsl(var(--gold))] rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <div className="w-2 h-2 bg-[hsl(var(--jade))] rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
+        </div>
       </div>
 
-      {/* 输入区域 - 固定在底部 */}
-      <div className="flex-shrink-0 border-t border-[hsl(var(--border))] p-4 bg-[hsl(var(--background))]">
-        {/* 输入框 - 上侧对齐 */}
-        <div className="flex gap-3 items-start">
-          {/* 查询模式选择 */}
-          <div className="flex items-center gap-2">
-            <Popover>
+      <div className="px-3 pb-11 pt-2 sm:px-6 lg:pb-4">
+        <div className="mx-auto max-w-3xl rounded-2xl border bg-card p-2 shadow-[0_4px_18px_rgba(54,42,26,.06)] transition-colors focus-within:border-primary/50">
+          {parent && <button className="mx-2 mb-1 flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs" onClick={() => setParent(undefined)}>参考所选作品<X className="size-3" /></button>}
+          <textarea ref={inputRef} value={inputText} maxLength={8000} rows={2} aria-label="输入问题或创作要求"
+            placeholder={mode === 'image' ? '描述想要的画面、材质和风格…' : '输入问题，或描述你想创作的内容…'}
+            onChange={e => setInputText(e.target.value)} onKeyDown={handleKeyPress}
+            className="block max-h-36 min-h-14 w-full resize-none bg-transparent px-3 py-2 text-sm leading-6 outline-none [field-sizing:content]" />
+          <div className="flex items-center gap-1">
+            <Popover open={menu} onOpenChange={setMenu}>
               <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="flex-shrink-0 w-11 h-11 rounded-xl"
-                  title="查询模式"
-                >
-                  <Settings2 className="w-5 h-5 text-muted-foreground" />
+                <Button variant="ghost" size="sm" disabled={loading} className="rounded-xl bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary">
+                  <ModeIcon />{selectedMode.label}<ChevronDown />
                 </Button>
               </PopoverTrigger>
-              <PopoverContent 
-                side="top" 
-                align="start" 
-                className="w-72 p-3 bg-white dark:bg-[hsl(var(--card))] border border-[hsl(var(--border))] shadow-xl rounded-xl"
-                onOpenAutoFocus={(e) => e.preventDefault()}
-              >
-                <div className="text-sm font-semibold text-foreground mb-3">选择查询模式</div>
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setQueryMode('mix')}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all text-left group",
-                      queryMode === 'mix' 
-                        ? 'bg-[hsl(var(--vermillion))] text-white shadow-md' 
-                        : 'hover:bg-accent'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
-                      queryMode === 'mix' ? 'bg-white' : 'bg-[hsl(var(--vermillion))]'
-                    )} />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium">混合模式</span>
-                        <span className={cn(
-                          "text-[10px] px-1.5 py-0.5 rounded font-medium",
-                          queryMode === 'mix' 
-                            ? 'bg-white/20 text-white' 
-                            : 'bg-[hsl(var(--vermillion)/0.1)] text-[hsl(var(--vermillion))]'
-                        )}>推荐</span>
-                      </div>
-                      <span className={cn(
-                        "text-xs",
-                        queryMode === 'mix' ? 'text-white/80' : 'text-muted-foreground'
-                      )}>知识图谱 + 向量检索</span>
-                    </div>
-                  </button>
-                  
-                  <button
-                    type="button"
-                    onClick={() => setQueryMode('hybrid')}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all text-left",
-                      queryMode === 'hybrid' 
-                        ? 'bg-[hsl(var(--vermillion))] text-white shadow-md' 
-                        : 'hover:bg-accent'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
-                      queryMode === 'hybrid' ? 'bg-white' : 'bg-muted-foreground/30'
-                    )} />
-                    <div className="flex-1 min-w-0">
-                      <span className="font-medium block">融合模式</span>
-                      <span className={cn(
-                        "text-xs",
-                        queryMode === 'hybrid' ? 'text-white/80' : 'text-muted-foreground'
-                      )}>本地 + 全局图谱</span>
-                    </div>
-                  </button>
-                  
-                  <button
-                    type="button"
-                    onClick={() => setQueryMode('local')}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all text-left",
-                      queryMode === 'local' 
-                        ? 'bg-[hsl(var(--vermillion))] text-white shadow-md' 
-                        : 'hover:bg-accent'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
-                      queryMode === 'local' ? 'bg-white' : 'bg-muted-foreground/30'
-                    )} />
-                    <div className="flex-1 min-w-0">
-                      <span className="font-medium block">本地模式</span>
-                      <span className={cn(
-                        "text-xs",
-                        queryMode === 'local' ? 'text-white/80' : 'text-muted-foreground'
-                      )}>实体及直接关系</span>
-                    </div>
-                  </button>
-                  
-                  <button
-                    type="button"
-                    onClick={() => setQueryMode('global')}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all text-left",
-                      queryMode === 'global' 
-                        ? 'bg-[hsl(var(--vermillion))] text-white shadow-md' 
-                        : 'hover:bg-accent'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
-                      queryMode === 'global' ? 'bg-white' : 'bg-muted-foreground/30'
-                    )} />
-                    <div className="flex-1 min-w-0">
-                      <span className="font-medium block">全局模式</span>
-                      <span className={cn(
-                        "text-xs",
-                        queryMode === 'global' ? 'text-white/80' : 'text-muted-foreground'
-                      )}>全局关系模式</span>
-                    </div>
-                  </button>
-                  
-                  <button
-                    type="button"
-                    onClick={() => setQueryMode('naive')}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all text-left",
-                      queryMode === 'naive' 
-                        ? 'bg-[hsl(var(--vermillion))] text-white shadow-md' 
-                        : 'hover:bg-accent'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
-                      queryMode === 'naive' ? 'bg-white' : 'bg-muted-foreground/30'
-                    )} />
-                    <div className="flex-1 min-w-0">
-                      <span className="font-medium block">简单模式</span>
-                      <span className={cn(
-                        "text-xs",
-                        queryMode === 'naive' ? 'text-white/80' : 'text-muted-foreground'
-                      )}>仅向量搜索</span>
-                    </div>
-                  </button>
-                  
-                  <button
-                    type="button"
-                    onClick={() => setQueryMode('bypass')}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all text-left",
-                      queryMode === 'bypass' 
-                        ? 'bg-[hsl(var(--vermillion))] text-white shadow-md' 
-                        : 'hover:bg-accent'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
-                      queryMode === 'bypass' ? 'bg-white' : 'bg-muted-foreground/30'
-                    )} />
-                    <div className="flex-1 min-w-0">
-                      <span className="font-medium block">直接对话</span>
-                      <span className={cn(
-                        "text-xs",
-                        queryMode === 'bypass' ? 'text-white/80' : 'text-muted-foreground'
-                      )}>跳过知识检索</span>
-                    </div>
-                  </button>
-                </div>
+              <PopoverContent side="top" align="start" avoidCollisions collisionPadding={10} className="max-h-[var(--radix-popover-content-available-height)] w-64 overflow-y-auto rounded-xl p-1.5">
+                {modes.map(({ value, label, description, icon: Icon }) =>
+                  <button key={value} type="button" aria-pressed={mode === value}
+                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted"
+                    onClick={() => { setMode(value); setMenu(false); setParent(undefined) }}>
+                    <Icon className="size-4 text-primary" />
+                    <div className="flex-1"><div className="text-sm font-medium">{label}</div><div className="text-xs text-muted-foreground">{description}</div></div>
+                    {mode === value && <Check className="size-4 text-primary" />}
+                  </button>)}
               </PopoverContent>
             </Popover>
-            <span className="hidden md:inline-flex items-center px-2.5 py-1 text-xs rounded-lg bg-muted text-muted-foreground border border-[hsl(var(--border))]">
-              模式: {queryMode === 'mix' ? '混合' : queryMode === 'hybrid' ? '融合' : queryMode === 'local' ? '本地' : queryMode === 'global' ? '全局' : queryMode === 'naive' ? '简单' : '直接'}
-            </span>
+            <label className="relative flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs text-muted-foreground hover:bg-muted focus-within:ring-2 focus-within:ring-primary">
+              <SlidersHorizontal className="size-4" />
+              <span className="hidden sm:inline">{retrieval ? retrievalNames[retrieval] : '自动检索'}</span>
+              <select aria-label="高级检索方式" value={retrieval} disabled={loading}
+                className="absolute inset-0 w-full cursor-pointer opacity-0"
+                onChange={e => setRetrieval(e.target.value as QueryMode | '')}>
+                <option value="">自动检索</option>
+                {Object.entries(retrievalNames).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
+            <span className="ml-auto hidden text-xs text-muted-foreground md:block">Enter 发送 · Shift + Enter 换行</span>
+            <button type="button" aria-label={loading ? '停止回答' : '发送'} title={loading ? '停止回答' : '发送'}
+              onClick={() => loading ? abortControllerRef.current?.abort() : handleSend()}
+              disabled={restoring || historyError || (!loading && !inputText.trim())}
+              className="ml-auto flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-white transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:ml-2">
+              {loading ? <Square className="size-4 fill-current" /> : <ArrowUp className="size-5" />}
+            </button>
           </div>
-          
-          <div className="flex-1">
-            <textarea
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onKeyPress={handleKeyPress}
-              placeholder="输入您的问题... (支持 Shift+Enter 换行)"
-              className="w-full px-4 py-2.5 border border-[hsl(var(--border))] rounded-xl focus:outline-none focus:ring-2 focus:ring-[hsl(var(--vermillion)/0.3)] focus:border-[hsl(var(--vermillion))] resize-none bg-white dark:bg-[hsl(var(--card))] text-sm"
-              rows={1}
-              style={{ minHeight: '44px', maxHeight: '120px' }}
-            />
-          </div>
-          
-          <button
-            onClick={handleSend}
-            disabled={loading || !inputText.trim()}
-            className={cn(
-              "flex-shrink-0 h-11 px-5 rounded-xl flex items-center justify-center gap-2 font-medium transition shadow-sm",
-              loading || !inputText.trim()
-                ? 'bg-muted text-muted-foreground cursor-not-allowed'
-                : 'bg-gradient-to-r from-[hsl(var(--vermillion))] to-[hsl(var(--vermillion-dark))] text-white hover:shadow-md hover:shadow-[hsl(var(--vermillion)/0.3)]'
-            )}
-          >
-            {loading ? (
-              <>
-                <div className="w-4 h-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
-                <span>发送</span>
-              </>
-            ) : (
-              <>
-                <Send className="w-4 h-4" />
-                <span>发送</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* 提示信息 */}
-        <div className="flex items-center text-xs text-muted-foreground mt-2">
-          <span>提示：按 Enter 发送，Shift+Enter 换行</span>
         </div>
       </div>
     </div>

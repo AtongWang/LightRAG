@@ -2,14 +2,22 @@
 This module contains all query-related routes for the LightRAG API.
 """
 
+import asyncio
 import json
 from typing import Any, Dict, List, Literal, Optional, cast
-from fastapi import APIRouter, Depends, HTTPException
-from lightrag.base import QueryParam
-from lightrag.types import MultimodalQueryResult, MultimodalType
-from lightrag.api.utils_api import get_combined_auth_dependency
-from lightrag.utils import logger
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+
+from lightrag.api.utils_api import get_combined_auth_dependency
+from lightrag.api.routers.chat_routes import create_chat_routes, history_for
+from lightrag.base import QueryParam
+from lightrag.projects import agent_images
+from lightrag.projects.agent import AgentRequest, project_graph
+from lightrag.types import MultimodalQueryResult, MultimodalType
+from lightrag.utils import logger
 
 router = APIRouter(tags=["query"])
 
@@ -216,7 +224,7 @@ async def _build_multimodal_results(
     asset_storage: Any | None,
 ) -> List[MultimodalQueryResult]:
     if not chunks:
-        logger.debug(f"[_build_multimodal_results] No chunks provided")
+        logger.debug("[_build_multimodal_results] No chunks provided")
         return []
 
     # Initialize asset_storage if not already initialized
@@ -407,7 +415,10 @@ async def _collect_multimodal_results(entities, chunks, asset_storage):
 
 
 def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
+    # Each app must bind its own storage and authentication dependencies.
+    routes = APIRouter(tags=["query"]) if router.routes else router
     combined_auth = get_combined_auth_dependency(api_key)
+    routes.include_router(create_chat_routes(rag, combined_auth))
     asset_storage = None
     try:
         from lightrag.kg.multimodal_storage import MultimodalAssetStorage
@@ -467,7 +478,112 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             logger.error(f"Error getting project chunk IDs for '{project_id}': {e}")
             raise HTTPException(status_code=500, detail="Project filtering failed") from e
 
-    @router.post(
+    @routes.post("/projects/{project_id}/agent/stream", dependencies=[Depends(combined_auth)])
+    async def agent_stream(project_id: str, request: AgentRequest, http: Request, response: Response):
+        scope = await get_project_chunk_ids(project_id)
+        graph = project_graph(rag, project_id, scope, request)
+        store = history_for(rag, project_id, http, response)
+        started = await asyncio.to_thread(store.begin, request)
+
+        async def events():
+            data, media = {}, []
+            result = {"text": ""}
+            try:
+                yield json.dumps(started, ensure_ascii=False) + "\n"
+                async for kind, event in graph.astream(
+                    {"searches": [], "data": {}}, stream_mode=["updates", "custom"]
+                ):
+                    if kind == "updates":
+                        if "retrieve" not in event:
+                            continue
+                        data = event["retrieve"]["data"]
+                        media = await _collect_multimodal_results(
+                            data["entities"], data["chunks"], asset_storage
+                        )
+                        event = {
+                            "data": data,
+                            "media": [item.model_dump(mode="json") for item in media],
+                        }
+                    elif "prompt" in event:
+                        event.update(await agent_images.save_draft(
+                            store.images, store.image_owner, media, data, event["prompt"], asset_storage
+                        ))
+                    if "text" in event:
+                        result["text"] += event["text"]
+                    elif "draft" in event:
+                        result["draft"] = event
+                    elif "step" not in event:
+                        result.update(event)
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+            except (asyncio.CancelledError, GeneratorExit):
+                result["interrupted"] = True
+                raise
+            except Exception as exc:
+                logger.warning("Project agent failed (%s)", type(exc).__name__)
+                result["interrupted"] = True
+            finally:
+                try:
+                    await asyncio.shield(asyncio.to_thread(store.finish, started["turn_id"], result))
+                except Exception as exc:
+                    logger.error("Could not save chat turn (%s)", type(exc).__name__)
+                    result["save_failed"] = True
+            if result.get("save_failed"):
+                yield '{"error":"对话未能完整保存，请检查工作目录。"}\n'
+            elif result.get("interrupted"):
+                yield '{"error":"任务中断，请检查模型与检索服务。"}\n'
+            else:
+                yield '{"done":true}\n'
+
+        stream = StreamingResponse(events(), media_type="application/x-ndjson")
+        if "set-cookie" in response.headers:
+            stream.headers["set-cookie"] = response.headers["set-cookie"]
+        return stream
+
+    @routes.post("/projects/{project_id}/agent/images/{draft}", dependencies=[Depends(combined_auth)])
+    async def create_image(project_id: str, draft: UUID, request: agent_images.ImageRequest, http: Request, response: Response):
+        scope = await get_project_chunk_ids(project_id)
+        store = history_for(rag, project_id, http, response)
+        return await agent_images.generate(store.images, store.image_owner, draft, request, scope, asset_storage)
+
+    @routes.get("/projects/{project_id}/agent/images/{draft}/references", dependencies=[Depends(combined_auth)])
+    async def image_references(project_id: str, draft: UUID, http: Request, response: Response):
+        await get_project_chunk_ids(project_id)
+        response.headers["Cache-Control"] = "private, no-store"
+        store = history_for(rag, project_id, http, response)
+        info = agent_images.read_record(store.images, draft, store.image_owner)
+        return {
+            "prompt_assets": info.get("prompt_assets", []),
+            "references": info.get("references", []),
+            "parent": info.get("parent"),
+            "draft_prompt": info.get("draft_prompt"),
+        }
+
+    @routes.get("/projects/{project_id}/agent/images/{draft}", dependencies=[Depends(combined_auth)])
+    async def read_image(project_id: str, draft: UUID, http: Request, response: Response, reference: str | None = None):
+        scope = await get_project_chunk_ids(project_id)
+        store = history_for(rag, project_id, http, response)
+        folder = store.images
+        info = agent_images.read_record(folder, draft, store.image_owner)
+        path = folder / f"{draft}.image"
+        if reference is not None:
+            from lightrag.constants import GRAPH_FIELD_SEP
+
+            source = info["assets"].get(reference)
+            if not source or not set(source.split(GRAPH_FIELD_SEP)) <= set(scope):
+                raise HTTPException(403, "参考图不属于当前项目或已移除")
+            try:
+                archived = await agent_images.archive_reference(folder, reference, asset_storage)
+            except (OSError, ValueError):
+                archived = None
+            if not archived:
+                raise HTTPException(404, "参考图不可用")
+            mime = f"image/{agent_images.image_type(archived.read_bytes())}"
+            return FileResponse(archived, media_type=mime, headers={"Cache-Control": "private, no-store"})
+        if not path.is_file():
+            raise HTTPException(404, "未找到作品")
+        return FileResponse(path, media_type=info["mime"], headers={"Cache-Control": "private, no-store"})
+
+    @routes.post(
         "/query",
         response_model=QueryResponse,
         dependencies=[Depends(combined_auth)],
@@ -756,7 +872,7 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             logger.error(f"Error processing query: {str(e)}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    @router.post(
+    @routes.post(
         "/query/stream",
         dependencies=[Depends(combined_auth)],
         responses={
@@ -969,8 +1085,6 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
                 chunk_ids = await get_project_chunk_ids(request.project_id)
                 if chunk_ids is not None and len(chunk_ids) == 0:
                     # Project has no documents yet - return error as stream
-                    from fastapi.responses import StreamingResponse
-
                     async def empty_project_generator():
                         yield f"{json.dumps({'response': '该项目暂无文档，无法进行知识检索。请先上传文档。'})}\n"
 
@@ -987,8 +1101,6 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             # Use the stream parameter from the request, defaulting to True if not specified
             stream_mode = request.stream if request.stream is not None else True
             param = request.to_query_params(stream_mode, chunk_ids=chunk_ids)
-
-            from fastapi.responses import StreamingResponse
 
             # Unified approach: always use aquery_llm for all cases
             result = await rag.aquery_llm(request.query, param=param)
@@ -1092,7 +1204,7 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             logger.error(f"Error processing streaming query: {str(e)}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    @router.post(
+    @routes.post(
         "/query/data",
         response_model=QueryDataResponse,
         dependencies=[Depends(combined_auth)],
@@ -1534,4 +1646,4 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
             logger.error(f"Error processing data query: {str(e)}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    return router
+    return routes

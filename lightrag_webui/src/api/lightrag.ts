@@ -5,6 +5,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/state'
 import { navigationService } from '@/services/navigation'
 import type { MultimodalQueryResult } from '@/types/multimodal'
+import type { ChatSession, StoredTurn, Draft } from '@/features/chat/agentStream'
 
 // Types
 export type LightragNodeType = {
@@ -584,6 +585,81 @@ export const queryText = async (request: QueryRequest): Promise<QueryResponse> =
 
 export const queryData = async (request: QueryRequest): Promise<QueryDataResponse> => {
   const response = await axiosInstance.post('/query/data', request)
+  return response.data
+}
+
+const sessionsPath = (project: string) => `/projects/${encodeURIComponent(project)}/agent/sessions`
+
+export async function listChatSessions(project: string) {
+  return (await axiosInstance.get<ChatSession[]>(sessionsPath(project))).data
+}
+
+export async function importChatSession(project: string, turns: unknown[]) {
+  return (await axiosInstance.post<ChatSession>(sessionsPath(project) + '/import', { turns })).data
+}
+
+export async function readChatSession(project: string, id: string) {
+  return (await axiosInstance.get<StoredTurn[]>(sessionsPath(project) + '/' + id)).data
+}
+
+export async function renameChatSession(project: string, id: string, title: string) {
+  await axiosInstance.patch(sessionsPath(project) + '/' + id, { title })
+}
+
+export async function deleteChatSession(project: string, id: string) {
+  await axiosInstance.delete(sessionsPath(project) + '/' + id)
+}
+
+export async function saveChatDraft(project: string, id: string, turn: string, draft: Draft) {
+  await axiosInstance.patch(`${sessionsPath(project)}/${id}/drafts/${turn}`, {
+    prompt: draft.prompt, selected: draft.selected ?? [], reuse: draft.reuse ?? false
+  })
+}
+
+export async function projectAgentStream(project: string, body: {
+  session_id?: string
+  parent?: string
+  query: string
+  mode: 'agent' | 'ask' | 'research' | 'image'
+  retrieval?: QueryMode
+  history: Message[]
+  top_k?: number
+  chunk_top_k?: number
+  max_total_tokens?: number
+  enable_rerank?: boolean
+}, signal: AbortSignal) {
+  const response = await axiosInstance.post<ReadableStream<Uint8Array>>(
+    `/projects/${encodeURIComponent(project)}/agent/stream`, body,
+    { adapter: 'fetch', responseType: 'stream', signal }
+  )
+  return response.data
+}
+
+const artworkPath = (project: string, id: string) =>
+  `/projects/${encodeURIComponent(project)}/agent/images/${encodeURIComponent(id)}`
+
+export async function generateArtwork(project: string, id: string, body: {
+  prompt: string
+  references: string[]
+  parent?: string
+}) {
+  await axiosInstance.post(artworkPath(project, id), body)
+}
+
+export async function artworkReferences(project: string, id: string) {
+  const response = await axiosInstance.get<{
+    references: string[]
+    prompt_assets: string[]
+    parent: string | null
+    draft_prompt: string | null
+  }>(artworkPath(project, id) + '/references')
+  return response.data
+}
+
+export async function loadArtwork(project: string, id: string, reference?: string) {
+  const response = await axiosInstance.get<Blob>(artworkPath(project, id), {
+    responseType: 'blob', params: { reference }
+  })
   return response.data
 }
 

@@ -8,6 +8,7 @@ __pycache__
 # Env
 env/
 *.env*
+gpt-image-api.md
 .env_example
 
 # Distribution / build files

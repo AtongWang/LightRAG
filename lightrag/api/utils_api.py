@@ -205,6 +205,7 @@ def get_combined_auth_dependency(api_key: Optional[str] = None):
                     return
                 # Accept non-guest token if auth is configured
                 if auth_configured and token_info.get("role") != "guest":
+                    request.state.authenticated_username = token_info["username"]
                     return
 
                 # Token validation failed, immediately return 401 error

@@ -92,6 +92,9 @@ api = [
     "pypdf>=6.1.0",                 # PDF processing
     "python-docx>=0.8.11,<2.0.0",  # DOCX processing
     "python-pptx>=0.6.21,<2.0.0",  # PPTX processing
+    "langgraph>=0.6.11,<2",
+    "langchain-core>=0.3.79,<2",
+    "pillow>=10",
 ]
 
 # Advanced document processing engine (optional)
