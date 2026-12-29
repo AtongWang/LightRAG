@@ -629,6 +629,7 @@ function ProjectConversation({ project, name, storageKey }: { project: string; n
         </Popover>
         <div className="flex shrink-0 items-center gap-1">
           <SessionMenu sessions={sessions} active={active} disabled={loading || restoring || historyError}
+            refresh={() => void listChatSessions(project).then(setSessions).catch(() => toast.error('对话列表刷新失败'))}
             select={switchSession}
             rename={async (id, title) => {
               try {

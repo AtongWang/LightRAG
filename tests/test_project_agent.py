@@ -4,17 +4,41 @@ import base64
 import json
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
 import test_ontology_integrity
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from PIL import Image
 
 from lightrag.projects import ProjectManager, agent_images
 from lightrag.projects.agent import AgentRequest, project_graph
+from lightrag.projects.chat_history import ChatHistory
 
 rag = test_ontology_integrity.rag
+
+
+@pytest.mark.asyncio
+async def test_shared_history_accepts_only_matching_guest_image_owners(rag):
+    creator = ChatHistory(rag, "demo", "guest:first")
+    visitor = ChatHistory(rag, "demo", "guest:second")
+    account = ChatHistory(rag, "demo", "user:alice")
+    creator.begin(AgentRequest(query="old"))
+    account.begin(AgentRequest(query="private"))
+    assert len(visitor.sessions()) == len(account.sessions()) == 1
+    draft = uuid4()
+    creator.images.mkdir(parents=True, exist_ok=True)
+    path = creator.images / f"{draft}.json"
+    path.write_text(json.dumps({"owner": creator._image_key("guest:first")}), "utf8")
+    assert visitor.read_record(draft)
+    with pytest.raises(HTTPException) as exc:
+        account.read_record(draft)
+    assert exc.value.status_code == 404
+    path.write_text(json.dumps({"owner": account.image_owner}), "utf8")
+    with pytest.raises(HTTPException) as exc:
+        visitor.read_record(draft)
+    assert exc.value.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -146,8 +170,22 @@ async def test_empty_project_never_injects_empty_object(rag, mode):
     assert events[-1] == ({"prompt": "回答"} if mode == "image" else {"text": "回答"})
 
 
+def configure_auth(monkeypatch, authenticated):
+    with patch("sys.argv", ["lightrag-server"]):
+        from lightrag.api import utils_api
+    monkeypatch.setattr(utils_api, "auth_configured", authenticated)
+    monkeypatch.setattr(
+        utils_api.auth_handler,
+        "validate_token",
+        lambda token: {"username": token, "role": "user"},
+    )
+    return lambda user: {"Authorization": f"Bearer {user}"} if authenticated else {}
+
+
 @pytest.mark.asyncio
-async def test_draft_confirmation_and_isolation(rag, monkeypatch):
+@pytest.mark.parametrize("authenticated", [False, True])
+async def test_draft_confirmation_and_isolation(rag, monkeypatch, authenticated):
+    headers = configure_auth(monkeypatch, authenticated)
     with patch("sys.argv", ["lightrag-server"]):
         from lightrag.api.routers import query_routes
     manager = ProjectManager(rag.project_metadata)
@@ -192,7 +230,9 @@ async def test_draft_confirmation_and_isolation(rag, monkeypatch):
     prefix = f"/projects/{a.project_id}/agent"
     other = f"/projects/{b.project_id}/agent"
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers=headers("alice"),
     ) as client:
         response = await client.post(prefix + "/stream", json={"query": "paint"})
         assert response.status_code == 200, response.text
@@ -229,11 +269,18 @@ async def test_draft_confirmation_and_isolation(rag, monkeypatch):
         conflict = {**body, "prompt": "different"}
         assert (await client.post(prefix + path, json=conflict)).status_code == 409
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://lan",
+            headers=headers("bob"),
         ) as visitor:
+            expected = 404 if authenticated else 200
             for suffix in ("", "/references", "?reference=source"):
-                assert (await visitor.get(prefix + path + suffix)).status_code == 404
-            assert (await visitor.post(prefix + path, json=body)).status_code == 404
+                assert (
+                    await visitor.get(prefix + path + suffix)
+                ).status_code == expected
+            assert (
+                await visitor.post(prefix + path, json=body)
+            ).status_code == expected
             legacy = {
                 "turns": [
                     {
@@ -247,7 +294,7 @@ async def test_draft_confirmation_and_isolation(rag, monkeypatch):
             }
             assert (
                 await visitor.post(prefix + "/sessions/import", json=legacy)
-            ).status_code == 404
+            ).status_code == expected
         render.assert_awaited_once_with("poster", [png])
         finished = (await client.get(session)).json()[0]
         assert finished["generated"] and finished["draft"]["prompt"] == "poster"
@@ -270,7 +317,9 @@ async def test_draft_confirmation_and_isolation(rag, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_session_survives_reopen_and_is_scoped(rag):
+@pytest.mark.parametrize("authenticated", [False, True])
+async def test_session_survives_reopen_and_is_scoped(rag, monkeypatch, authenticated):
+    headers = configure_auth(monkeypatch, authenticated)
     with patch("sys.argv", ["lightrag-server"]):
         from lightrag.api.routers.query_routes import create_query_routes
     manager = ProjectManager(rag.project_metadata)
@@ -286,13 +335,14 @@ async def test_session_survives_reopen_and_is_scoped(rag):
         ]
     )
 
-    def connect(cookies=None):
+    def connect(cookies=None, user="alice"):
         app = FastAPI()
         app.include_router(create_query_routes(rag))
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
             cookies=cookies,
+            headers=headers(user),
         )
 
     async with connect() as client:
@@ -301,7 +351,7 @@ async def test_session_survives_reopen_and_is_scoped(rag):
         sid = json.loads(response.text.splitlines()[0])["session"]["id"]
         url = sessions + "/" + sid
         cookies = client.cookies
-    async with connect(cookies) as reopened:
+    async with connect(None if authenticated else cookies) as reopened:
         assert (await reopened.get(sessions)).json()[0]["title"] == "history"
         assert (await reopened.get(url)).json()[0]["text"] == "first"
         assert (
@@ -310,6 +360,15 @@ async def test_session_survives_reopen_and_is_scoped(rag):
         assert (
             await reopened.patch(url, json={"title": "研究笔记"})
         ).status_code == 200
+    async with connect() as reopened:
+        summary = (await reopened.get(sessions)).json()[0]
+        assert summary["shared"] is not authenticated
+        assert summary["can_manage"] is authenticated
+        if not authenticated:
+            assert (await reopened.delete(url)).status_code == 403
+            assert (
+                await reopened.patch(url, json={"title": "other"})
+            ).status_code == 403
         await reopened.post(
             prefix + "/stream", json={"query": "more", "session_id": sid}
         )
@@ -318,15 +377,18 @@ async def test_session_survives_reopen_and_is_scoped(rag):
             "second",
         ]
         assert (await reopened.get(sessions)).json()[0]["title"] == "研究笔记"
-    async with connect() as visitor:
-        assert (await visitor.get(sessions)).json() == []
-        assert (await visitor.get(url)).status_code == 404
-        assert (await visitor.delete(url)).status_code == 404
-        assert (
-            await visitor.post(
-                prefix + "/stream", json={"query": "x", "session_id": sid}
-            )
-        ).status_code == 404
+    with monkeypatch.context() as auth:
+        auth.setattr("lightrag.api.utils_api.auth_configured", True)
+        async with connect(user="bob") as visitor:
+            visitor.headers["Authorization"] = "Bearer bob"
+            assert (await visitor.get(sessions)).json() == []
+            assert (await visitor.get(url)).status_code == 404
+            assert (await visitor.delete(url)).status_code == 404
+            assert (
+                await visitor.post(
+                    prefix + "/stream", json={"query": "x", "session_id": sid}
+                )
+            ).status_code == 404
     async with connect(cookies) as client:
         assert (await client.delete(url)).status_code == 200
         assert (await client.get(sessions)).json() == []

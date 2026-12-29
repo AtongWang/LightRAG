@@ -29,7 +29,7 @@ test('keeps prompt evidence separate from candidate images', async () => {
 })
 
 test('the server identifies the session and turn before streaming an answer', async () => {
-  const start = { session: { id: 's', title: '画面', updated_at: '2026-12-20' }, turn_id: 't' }
+  const start = { session: { id: 's', title: '画面', updated_at: '2026-12-20', shared: true, can_manage: false }, turn_id: 't' }
   const events: AgentEvent[] = []
   await readAgentStream(stream(JSON.stringify(start) + '\n{"text":"回答"}\n{"done":true}\n'), e => events.push(e))
   expect(events).toEqual([start, { text: '回答' }])

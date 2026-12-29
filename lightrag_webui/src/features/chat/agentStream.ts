@@ -10,7 +10,7 @@ export type Draft = {
   reuse?: boolean
 }
 export type Source = 'empty' | 'direct' | 'miss' | 'project'
-export type ChatSession = { id: string; title: string; updated_at: string }
+export type ChatSession = { id: string; title: string; updated_at: string; shared: boolean; can_manage: boolean }
 export type StoredTurn = {
   id: string
   question: string

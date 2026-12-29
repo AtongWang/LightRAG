@@ -8,12 +8,13 @@ interface Props {
   sessions: ChatSession[]
   active?: string
   disabled: boolean
+  refresh: () => void
   select: (id: string) => void
   rename: (id: string, title: string) => Promise<void>
   remove: (id: string) => Promise<void>
 }
 
-export function SessionMenu({ sessions, active, disabled, select, rename, remove }: Props) {
+export function SessionMenu({ sessions, active, disabled, refresh, select, rename, remove }: Props) {
   const [open, setOpen] = useState(false)
   const [edit, setEdit] = useState<{ id: string; title: string; deleting: boolean }>()
   const [busy, setBusy] = useState(false)
@@ -28,7 +29,7 @@ export function SessionMenu({ sessions, active, disabled, select, rename, remove
       setBusy(false)
     }
   }
-  return <Popover open={open} onOpenChange={value => { setOpen(value); setEdit(undefined) }}>
+  return <Popover open={open} onOpenChange={value => { setOpen(value); setEdit(undefined); if (value) refresh() }}>
     <PopoverTrigger asChild>
       <Button size="sm" variant="ghost" disabled={disabled} aria-label="历史对话">
         <History /><span className="hidden sm:inline">历史对话</span>
@@ -36,7 +37,7 @@ export function SessionMenu({ sessions, active, disabled, select, rename, remove
     </PopoverTrigger>
     <PopoverContent align="end" avoidCollisions collisionPadding={10}
       className="max-h-[min(28rem,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)] overflow-y-auto rounded-xl p-2">
-      <p className="px-3 py-2 text-xs text-muted-foreground">项目对话 · {sessions.length}</p>
+      <p className="px-3 py-2 text-xs text-muted-foreground">{sessions[0]?.shared ? '项目共享对话' : '项目对话'} · {sessions.length}</p>
       {!sessions.length && <p className="p-4 text-center text-sm text-muted-foreground">发送第一条消息后自动保存</p>}
       {sessions.map(session => edit?.id === session.id
         ? <form key={session.id} className="flex items-center gap-1 rounded-lg bg-muted p-2 text-sm"
@@ -56,8 +57,10 @@ export function SessionMenu({ sessions, active, disabled, select, rename, remove
               <span className="block truncate text-sm">{session.title}</span>
               <span className="text-xs text-muted-foreground">{new Date(session.updated_at).toLocaleString('zh-CN')}</span>
             </button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label="重命名对话" onClick={() => setEdit({ ...session, deleting: false })}><Pencil /></Button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label="删除对话" onClick={() => setEdit({ ...session, deleting: true })}><Trash2 /></Button>
+            {session.can_manage ? <>
+              <Button size="sm" variant="ghost" disabled={busy} aria-label="重命名对话" onClick={() => setEdit({ ...session, deleting: false })}><Pencil /></Button>
+              <Button size="sm" variant="ghost" disabled={busy} aria-label="删除对话" onClick={() => setEdit({ ...session, deleting: true })}><Trash2 /></Button>
+            </> : <span className="px-2 text-xs text-muted-foreground">可续聊</span>}
           </div>)}
     </PopoverContent>
   </Popover>

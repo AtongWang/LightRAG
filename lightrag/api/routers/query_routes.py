@@ -543,14 +543,14 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
     async def create_image(project_id: str, draft: UUID, request: agent_images.ImageRequest, http: Request, response: Response):
         scope = await get_project_chunk_ids(project_id)
         store = history_for(rag, project_id, http, response)
-        return await agent_images.generate(store.images, store.image_owner, draft, request, scope, asset_storage)
+        return await agent_images.generate(store, draft, request, scope, asset_storage)
 
     @routes.get("/projects/{project_id}/agent/images/{draft}/references", dependencies=[Depends(combined_auth)])
     async def image_references(project_id: str, draft: UUID, http: Request, response: Response):
         await get_project_chunk_ids(project_id)
         response.headers["Cache-Control"] = "private, no-store"
         store = history_for(rag, project_id, http, response)
-        info = agent_images.read_record(store.images, draft, store.image_owner)
+        info = store.read_record(draft)
         return {
             "prompt_assets": info.get("prompt_assets", []),
             "references": info.get("references", []),
@@ -563,7 +563,7 @@ def create_query_routes(rag, api_key: Optional[str] = None, top_k: int = 60):
         scope = await get_project_chunk_ids(project_id)
         store = history_for(rag, project_id, http, response)
         folder = store.images
-        info = agent_images.read_record(folder, draft, store.image_owner)
+        info = store.read_record(draft)
         path = folder / f"{draft}.image"
         if reference is not None:
             from lightrag.constants import GRAPH_FIELD_SEP

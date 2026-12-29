@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import HTTPException
 
-from lightrag.projects.agent_images import directory, read_record
+from lightrag.projects.agent_images import directory
 
 
 def now() -> str:
@@ -22,7 +22,29 @@ class ChatHistory:
         self.path = Path(rag.working_dir) / "agent_history.sqlite3"
         self.images = directory(rag, project)
         self.scope = (getattr(rag, "workspace", "") or "", project, owner)
-        self.image_owner = hashlib.sha256(json.dumps(self.scope).encode()).hexdigest()
+        self.shared = owner.startswith("guest:")
+        self.image_owner = self._image_key("shared" if self.shared else owner)
+
+    def _image_key(self, owner: str) -> str:
+        scope = (*self.scope[:2], owner)
+        return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+    def read_record(self, draft: UUID) -> dict:
+        path = self.images / f"{draft}.json"
+        if path.is_file():
+            info = json.loads(path.read_text(encoding="utf8"))
+            # Early project-wide files have no owner. Later ones used a guest hash.
+            if info.get("owner", self.image_owner) == self.image_owner:
+                return info
+            if self.shared:
+                with self.connect() as db:
+                    guests = db.execute(
+                        "SELECT DISTINCT owner FROM chats WHERE workspace=? AND project=? AND owner GLOB 'guest:*'",
+                        self.scope[:2],
+                    )
+                    if any(self._image_key(row[0]) == info["owner"] for row in guests):
+                        return info
+        raise HTTPException(404, "未找到创作记录")
 
     @contextmanager
     def connect(self):
@@ -38,24 +60,32 @@ class ChatHistory:
             db.execute("CREATE INDEX IF NOT EXISTS by_chat ON turns(chat)")
             yield db
 
-    def _get(self, db, chat: str) -> dict:
-        row = db.execute(
-            "SELECT id,title,updated_at FROM chats WHERE id=? AND workspace=? AND project=? AND owner=?",
-            (chat, *self.scope),
-        ).fetchone()
-        if row is None:
+    def _visible(self, db, chat: str | None = None):
+        workspace, project, owner = self.scope
+        rows = db.execute(
+            """SELECT id,title,updated_at,owner=? AS can_manage
+               FROM chats WHERE workspace=? AND project=?
+               AND (owner=? OR (? AND owner GLOB 'guest:*'))"""
+            + (" AND id=?" if chat is not None else " ORDER BY updated_at DESC"),
+            (owner, workspace, project, owner, self.shared)
+            + ((chat,) if chat is not None else ()),
+        )
+        return [
+            dict(row, can_manage=bool(row["can_manage"]), shared=self.shared)
+            for row in rows
+        ]
+
+    def _get(self, db, chat: str, *, manage: bool = False) -> dict:
+        rows = self._visible(db, chat)
+        if not rows:
             raise HTTPException(404, "未找到会话")
-        return dict(row)
+        if manage and not rows[0]["can_manage"]:
+            raise HTTPException(403, "仅创建此对话的浏览器可改名或删除")
+        return rows[0]
 
     def sessions(self) -> list[dict]:
         with self.connect() as db:
-            return [
-                dict(row)
-                for row in db.execute(
-                    "SELECT id,title,updated_at FROM chats WHERE workspace=? AND project=? AND owner=? ORDER BY updated_at DESC",
-                    self.scope,
-                )
-            ]
+            return self._visible(db)
 
     def begin(self, request) -> dict:
         chat = str(request.session_id or uuid4())
@@ -122,7 +152,7 @@ class ChatHistory:
                             media=turn.media,
                         )
                     if turn.draft_id and turn.edit:
-                        info = read_record(self.images, turn.draft_id, self.image_owner)
+                        info = self.read_record(turn.draft_id)
                         result["draft"] = dict(
                             turn.edit.model_dump(),
                             draft=str(turn.draft_id),
@@ -158,9 +188,7 @@ class ChatHistory:
             if draft:
                 path = self.images / f"{UUID(draft['draft'])}.image"
                 if path.is_file():
-                    info = read_record(
-                        self.images, UUID(draft["draft"]), self.image_owner
-                    )
+                    info = self.read_record(UUID(draft["draft"]))
                     item["generated"] = True
                     draft.update(
                         prompt=info["prompt"],
@@ -192,12 +220,12 @@ class ChatHistory:
 
     def rename(self, chat: str, title: str) -> None:
         with self.connect() as db:
-            self._get(db, chat)
+            self._get(db, chat, manage=True)
             db.execute("UPDATE chats SET title=? WHERE id=?", (title.strip(), chat))
 
     def delete(self, chat: str) -> None:
         with self.connect() as db:
-            self._get(db, chat)
+            self._get(db, chat, manage=True)
             db.execute("DELETE FROM chats WHERE id=?", (chat,))
 
     def delete_project(self) -> None:

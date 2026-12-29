@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from lightrag.api import utils_api
 from lightrag.projects import ProjectManager
 from lightrag.projects.chat_history import ChatHistory
 
@@ -58,7 +59,7 @@ def history_for(
                 secure=request.url.scheme == "https",
                 max_age=365 * 86400,
             )
-        owner = f"guest:{guest}"
+        owner = f"api:{guest}" if utils_api.auth_configured else f"guest:{guest}"
     return ChatHistory(rag, project_id, owner)
 
 

@@ -33,16 +33,6 @@ def reference_path(folder: Path, asset: str) -> Path:
     return folder / "references" / hashlib.sha256(asset.encode()).hexdigest()[:32]
 
 
-def read_record(folder: Path, draft: UUID, owner: str) -> dict:
-    path = folder / f"{draft}.json"
-    if path.is_file():
-        info = json.loads(path.read_text(encoding="utf8"))
-        # Older project-wide drafts have no owner.
-        if info.get("owner", owner) == owner:
-            return info
-    raise HTTPException(404, "未找到创作记录")
-
-
 async def archive_reference(folder: Path, asset: str, storage) -> Path | None:
     # Asset IDs are content-based. Share one immutable copy across this project's drafts.
     path = reference_path(folder, asset)
@@ -149,15 +139,15 @@ async def render(prompt: str, images: list[bytes]) -> tuple[bytes, str]:
 
 
 async def generate(
-    folder: Path,
-    owner: str,
+    store,
     draft: UUID,
     request: ImageRequest,
     chunk_ids: list[str],
     storage,
 ) -> dict:
+    folder = store.images
     path = folder / f"{draft}.json"
-    info = read_record(folder, draft, owner)
+    info = store.read_record(draft)
     allowed = set(chunk_ids)
     images = []
     for asset in request.references:
@@ -172,7 +162,7 @@ async def generate(
             raise HTTPException(404, "参考图不可用")
         images.append(archived.read_bytes())
     if request.parent:
-        read_record(folder, request.parent, owner)
+        store.read_record(request.parent)
         previous = folder / f"{request.parent}.image"
         if not previous.is_file():
             raise HTTPException(404, "项目中没有该作品")
@@ -185,7 +175,7 @@ async def generate(
         raise HTTPException(409, "正在生成，请勿重复提交")
     try:
         if output.exists():
-            saved = read_record(folder, draft, owner)
+            saved = store.read_record(draft)
             if any(
                 saved.get(k) != v for k, v in request.model_dump(mode="json").items()
             ):
@@ -194,7 +184,7 @@ async def generate(
             content, model = await render(request.prompt, images)
             info.update(
                 request.model_dump(mode="json"),
-                owner=owner,
+                owner=store.image_owner,
                 model=model,
                 mime=f"image/{image_type(content)}",
             )
